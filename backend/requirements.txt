@@ -1,0 +1,8 @@
+opencv-python
+numpy
+pyrealsense2
+psycopg2-binary
+pyserial
+fastapi
+uvicorn
+python-multipart
