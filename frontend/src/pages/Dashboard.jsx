@@ -4,6 +4,11 @@ import Header from "../components/Header";
 import CameraPreview from "../components/CameraPreview";
 import StatusCards from "../components/StatusCards";
 import ControlPanel from "../components/ControlPanel";
+import TrackedPeople from "../components/TrackedPeople";
+import SystemStatus from "../components/SystemStatus";
+import LocationPusher from "../components/LocationPusher";
+
+import { API_BASE } from "../api";
 
 
 function Dashboard() {
@@ -52,7 +57,7 @@ function Dashboard() {
             try {
 
                 const response = await fetch(
-                    "http://127.0.0.1:8000/stats"
+                    `${API_BASE}/stats`
                 );
 
                 const data = await response.json();
@@ -111,7 +116,7 @@ function Dashboard() {
             try {
 
                 const response = await fetch(
-                    "http://127.0.0.1:8000/people"
+                    `${API_BASE}/people`
                 );
 
                 const data = await response.json();
@@ -159,7 +164,7 @@ function Dashboard() {
         try {
 
             const response = await fetch(
-                "http://127.0.0.1:8000/connect",
+                `${API_BASE}/connect`,
                 {
                     method: "POST"
                 }
@@ -208,7 +213,7 @@ function Dashboard() {
         try {
 
             const response = await fetch(
-                "http://127.0.0.1:8000/start",
+                `${API_BASE}/start`,
                 {
                     method: "POST"
                 }
@@ -256,7 +261,7 @@ function Dashboard() {
         try {
 
             const response = await fetch(
-                "http://127.0.0.1:8000/stop",
+                `${API_BASE}/stop`,
                 {
                     method: "POST"
                 }
@@ -352,158 +357,11 @@ function Dashboard() {
 
                     {/* =================================
                         LEFT — TRACKED PEOPLE
+                        Authorised pickers are highlighted; unidentified
+                        people stay visible on purpose.
                     ================================= */}
 
-                    <div
-                        style={{
-    width: "100%",
-minWidth: 0,
-    maxHeight: "600px",
-    overflowY: "auto",
-    background: "#ffffff",
-    borderRadius: "12px",
-    padding: "18px",
-    color: "#111827",
-    boxSizing: "border-box"
-}}
-                    >
-
-                        <div
-    style={{
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginBottom: "15px"
-    }}
->
-    <h2
-        style={{
-            margin: 0,
-            color: "#111827"
-        }}
-    >
-        Tracked People
-    </h2>
-
-    <span
-        style={{
-            background: "#111827",
-            color: "#ffffff",
-            padding: "5px 10px",
-            borderRadius: "20px",
-            fontSize: "13px",
-            fontWeight: "bold"
-        }}
-    >
-        {people.length}
-    </span>
-</div>
-
-
-                        
-
-
-                        {people.length > 0 ? (
-
-                            people.map((person) => (
-
-                                <div
-                                    key={person.id}
-                                    style={{
-                                        padding: "14px",
-                                        marginBottom: "10px",
-                                        borderRadius: "8px",
-                                        background: "#f5f5f5",
-                                        border: "1px solid #e5e5e5",
-                                        color: "#111827"
-                                    }}
-                                >
-
-                                    <div
-                                        style={{
-                                            display: "flex",
-                                            justifyContent: "space-between",
-                                            alignItems: "center"
-                                        }}
-                                    >
-
-                                        <strong>
-                                            Person ID
-                                        </strong>
-
-                                        <strong>
-                                            #{person.id}
-                                        </strong>
-
-                                    </div>
-
-
-                                    <div
-                                        style={{
-                                            marginTop: "8px",
-                                            fontSize: "13px",
-                                            color: "#4b5563"
-                                        }}
-                                    >
-
-                                        Type: Person
-
-                                    </div>
-
-
-                                    <div
-                                        style={{
-                                            marginTop: "4px",
-                                            fontSize: "13px",
-                                            color: "#4b5563"
-                                        }}
-                                    >
-
-                                        Confidence:{" "}
-
-                                        <strong>
-                                            {Math.round(
-                                                person.confidence * 100
-                                            )}%
-                                        </strong>
-
-                                    </div>
-
-
-                                    <div
-                                        style={{
-                                            marginTop: "4px",
-                                            fontSize: "12px",
-                                            color: "#6b7280"
-                                        }}
-                                    >
-
-                                        Track active
-
-                                    </div>
-
-                                </div>
-
-                            ))
-
-                        ) : (
-
-                            <div
-                                style={{
-                                    padding: "15px",
-                                    borderRadius: "8px",
-                                    background: "#f5f5f5",
-                                    color: "#6b7280"
-                                }}
-                            >
-
-                                No people detected.
-
-                            </div>
-
-                        )}
-
-                    </div>
+                    <TrackedPeople people={people} />
 
 
                     {/* =================================
@@ -531,135 +389,14 @@ minWidth: 0,
 
 
                     {/* =================================
-                        RIGHT — TRACKING SUMMARY
+                        RIGHT — SUBSYSTEM DIAGNOSTICS
                     ================================= */}
 
-                    <div
-    style={{
-        width: "100%",
-        minWidth: 0
-    }}
->
+                    <div style={{ width: "100%", minWidth: 0 }}>
 
-                        <div
-                            style={{
-                                background: "#ffffff",
-                                borderRadius: "12px",
-                                padding: "20px",
-                                color: "#111827"
-                            }}
-                        >
+                        <SystemStatus />
 
-                            <h2
-                                style={{
-                                    marginTop: 0
-                                }}
-                            >
-                                Person Tracking
-                            </h2>
-
-
-                            <hr />
-
-
-                            <p>
-                                <strong>
-                                    People Detected:
-                                </strong>{" "}
-
-                                {people.length}
-
-                            </p>
-
-
-                            <p>
-                                <strong>
-                                    Tracking:
-                                </strong>{" "}
-
-                                {streaming
-                                    ? "Active"
-                                    : "Inactive"}
-
-                            </p>
-
-
-                            <p>
-                                <strong>
-                                    Tracker:
-                                </strong>{" "}
-
-                                BoT-SORT
-
-                            </p>
-
-
-                            <p>
-                                <strong>
-                                    Detection:
-                                </strong>{" "}
-
-                                YOLO11n
-
-                            </p>
-
-
-                            <hr />
-
-
-                            <h3>
-                                Active IDs
-                            </h3>
-
-
-                            {people.length > 0 ? (
-
-                                people.map(
-                                    (person) => (
-
-                                        <div
-                                            key={person.id}
-                                            style={{
-                                                padding: "10px",
-                                                marginBottom: "8px",
-                                                borderRadius: "6px",
-                                                background: "#f3f4f6"
-                                            }}
-                                        >
-
-                                            ID #{person.id}
-
-                                            <span
-                                                style={{
-                                                    float: "right",
-                                                    fontWeight: "bold"
-                                                }}
-                                            >
-
-                                                {Math.round(
-                                                    person.confidence * 100
-                                                )}%
-
-                                            </span>
-
-                                        </div>
-
-                                    )
-                                )
-
-                            ) : (
-
-                                <p
-                                    style={{
-                                        color: "#6b7280"
-                                    }}
-                                >
-                                    No active tracks.
-                                </p>
-
-                            )}
-
-                        </div>
+                        <LocationPusher source="PHONE" />
 
                     </div>
 

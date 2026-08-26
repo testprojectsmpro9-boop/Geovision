@@ -2,6 +2,7 @@ import { DataGrid } from "@mui/x-data-grid";
 import { Chip } from "@mui/material";
 import { useState } from "react";
 import ImageViewer from "./ImageViewer";
+import { API_BASE } from "../api";
 
 function FramesTable({ frames }) {
     const [selectedFrame, setSelectedFrame] = useState(null);
@@ -19,7 +20,7 @@ function FramesTable({ frames }) {
     sortable: false,
     renderCell: (params) => {
 
-        const url = `http://127.0.0.1:8000/${params.row.image_path.replace(/\\/g, "/")}`;
+        const url = `${API_BASE}/${params.row.image_path.replace(/\\/g, "/")}`;
 
         return (
             <div

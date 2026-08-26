@@ -1,54 +1,56 @@
+"""MJPEG video stream over the pipeline's latest annotated frame."""
+
+from __future__ import annotations
+
+import logging
 import time
+
 from fastapi.responses import StreamingResponse
-from camera import camera_manager
+
+logger = logging.getLogger(__name__)
+
+BOUNDARY = "frame"
 
 
 class VideoStreamer:
-    """
-    MJPEG Video Stream Generator
-    Uses the latest frame from CameraManager.
-    """
+    """Yields the newest annotated frame until capture stops."""
 
-    def __init__(self):
-        self.boundary = "frame"
+    def __init__(self, pipeline=None) -> None:
+        self._pipeline = pipeline
+
+    @property
+    def pipeline(self):
+        # Resolved lazily so this module can be imported before services.py
+        # has finished wiring, avoiding an import cycle with the routers.
+        if self._pipeline is None:
+            from services import pipeline as wired
+
+            self._pipeline = wired
+        return self._pipeline
 
     def generate(self):
-        """
-        MJPEG generator.
-        Stops automatically when camera_manager.running becomes False.
-        """
-
-        print(">>> Video stream generator started")
-
+        logger.debug("Video stream generator started")
         try:
-            while camera_manager.running:
-
-                frame = camera_manager.get_jpeg_frame()
-
+            while self.pipeline.running:
+                frame = self.pipeline.jpeg_frame()
                 if frame is None:
                     time.sleep(0.03)
                     continue
-
                 yield (
                     b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n\r\n"
-                    + frame +
-                    b"\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
                 )
-
         except GeneratorExit:
-            print(">>> Video stream client disconnected")
-
-        except Exception as e:
-            print("STREAM ERROR:", repr(e))
-
+            logger.debug("Video stream client disconnected")
+        except Exception as exc:  # pragma: no cover
+            logger.error("Stream error: %r", exc)
         finally:
-            print(">>> Video stream generator exited")
+            logger.debug("Video stream generator exited")
 
-    def response(self):
+    def response(self) -> StreamingResponse:
         return StreamingResponse(
             self.generate(),
-            media_type="multipart/x-mixed-replace; boundary=frame"
+            media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
         )
 
 

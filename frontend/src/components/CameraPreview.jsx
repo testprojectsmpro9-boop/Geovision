@@ -1,3 +1,5 @@
+import { API_BASE } from "../api";
+
 function CameraPreview({ previewMessage, recording }) {
     return (
         <div className="panel preview">
@@ -10,7 +12,7 @@ function CameraPreview({ previewMessage, recording }) {
 
                 {recording ? (
                     <img
-                        src={`http://127.0.0.1:8000/video_feed?t=${Date.now()}`}
+                        src={`${API_BASE}/video_feed?t=${Date.now()}`}
                         alt="Live Camera"
                         style={{
                             width: "100%",

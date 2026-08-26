@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import FramesTable from "../components/FramesTable";
+import { API_BASE } from "../api";
 function Frames() {
 
     const [frames, setFrames] = useState([]);
@@ -10,7 +11,7 @@ function Frames() {
 
             try {
 
-                const response = await fetch("http://127.0.0.1:8000/frames");
+                const response = await fetch(`${API_BASE}/frames`);
                 console.log("Status:", response.status);
                 const data = await response.json();
                 console.table(

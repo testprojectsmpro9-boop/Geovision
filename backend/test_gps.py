@@ -1,13 +1,10 @@
-import serial
+"""REMOVED -- this opened a hardcoded ``COM9`` serial port at import time.
 
-print("Opening COM9...")
+Serial GNSS is no longer GeoVision's location mechanism; see
+``backend/location/`` and ``backend/tests/test_location.py``.
 
-ser = serial.Serial("COM9", 115200, timeout=1)
+Kept as an inert placeholder only so that a stray ``pytest backend`` does not
+try to open a COM port. Delete it::
 
-print("Connected!")
-
-while True:
-    line = ser.readline().decode("utf-8", errors="ignore").strip()
-
-    if line:
-        print(line)
+    git rm backend/test_gps.py backend/test_property.py
+"""

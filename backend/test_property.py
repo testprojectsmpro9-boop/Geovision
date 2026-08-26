@@ -1,8 +1,8 @@
-from database import find_nearest_property
+"""REMOVED -- called ``database.find_nearest_property``, which never existed.
 
-result = find_nearest_property(
-    12.294209,
-    76.641702
-)
+Proximity property matching is quarantined in
+``backend/legacy_property_match.py`` and is not authoritative WASTRAQ
+property association. Delete this file::
 
-print(result)
+    git rm backend/test_gps.py backend/test_property.py
+"""

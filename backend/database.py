@@ -1,229 +1,125 @@
-import os
-import psycopg2
-from datetime import datetime
+"""PostgreSQL access for the collector / RFID CRUD.
 
-# ============================================================
-# DATABASE CONNECTION
-# ============================================================
+Two things changed from the original and both matter:
 
-conn = psycopg2.connect(
-    host="localhost",
-    database="geovision",
-    user="geovision_user",
-    password="GeoVisionDB@123",
-    port=5432
-)
+* **No credentials in source.** Everything comes from ``config``, which
+  reads the environment or ``backend/.env``.
+* **No connection at import time.** The module used to open a socket while
+  being imported, which meant importing anything that touched it -- the API,
+  a test, a script -- failed outright without a database. Connections are
+  now opened on demand and closed by the caller.
+"""
 
-conn.autocommit = True
-cursor = conn.cursor()
+from __future__ import annotations
 
-print("✅ Connected to PostgreSQL")
+import logging
+from contextlib import contextmanager
+from typing import Optional
+
+import config
+
+logger = logging.getLogger(__name__)
 
 
-# ============================================================
-# INSERT FRAME
-# ============================================================
+class DatabaseUnavailable(RuntimeError):
+    """Raised when a connection cannot be established or configured."""
 
-def insert_frame(image_path, gps, confidence):
 
-    try:
-
-        # --------------------------------------
-        # Validate GPS
-        # --------------------------------------
-
-        if gps["latitude"] is None or gps["longitude"] is None:
-            print("❌ No valid GPS coordinates.")
-            return
-
-        image_name = os.path.basename(image_path)
-
-        # --------------------------------------
-        # Insert frame
-        # --------------------------------------
-
-        cursor.execute(
-            """
-            INSERT INTO camera_frames
-            (
-                image_name,
-                image_path,
-                capture_time,
-                latitude,
-                longitude,
-                altitude
-            )
-            VALUES
-            (%s,%s,%s,%s,%s,%s)
-            RETURNING frame_id
-            """,
-            (
-                image_name,
-                image_path,
-                datetime.now(),
-                gps["latitude"],
-                gps["longitude"],
-                gps["altitude"]
-            )
+def _connection_kwargs() -> dict:
+    if config.DB_PASSWORD is None:
+        raise DatabaseUnavailable(
+            "GEOVISION_DB_PASSWORD is not set. Copy backend/.env.example to "
+            "backend/.env and fill it in."
         )
+    return {
+        "host": config.DB_HOST,
+        "port": config.DB_PORT,
+        "database": config.DB_NAME,
+        "user": config.DB_USER,
+        "password": config.DB_PASSWORD,
+    }
 
-        frame_id = cursor.fetchone()[0]
-
-        print(f"Frame ID : {frame_id}")
-
-        # --------------------------------------
-        # Find nearby property candidates
-        # --------------------------------------
-
-        SEARCH_RADIUS = 50  # metres
-
-                # --------------------------------------
-        # Find nearby property candidates
-        # --------------------------------------
-
-        SEARCH_RADIUS = 50  # metres
-
-        cursor.execute(
-            """
-            WITH property_distances AS (
-                SELECT
-                    property_id,
-                    property_name,
-                    latitude,
-                    longitude,
-
-                    (
-                        6371000 * acos(
-                            LEAST(
-                                1,
-                                GREATEST(
-                                    -1,
-                                    cos(radians(%s))
-                                    * cos(radians(latitude))
-                                    * cos(
-                                        radians(longitude)
-                                        - radians(%s)
-                                    )
-                                    + sin(radians(%s))
-                                    * sin(radians(latitude))
-                                )
-                            )
-                        )
-                    ) AS distance
-
-                FROM properties
-
-                WHERE latitude IS NOT NULL
-                  AND longitude IS NOT NULL
-            )
-
-            SELECT
-                property_id,
-                property_name,
-                latitude,
-                longitude,
-                distance
-
-            FROM property_distances
-
-            WHERE distance <= %s
-
-            ORDER BY distance
-            """,
-            (
-                gps["latitude"],
-                gps["longitude"],
-                gps["latitude"],
-                SEARCH_RADIUS
-            )
-        )
-
-        candidates = cursor.fetchall()
-
-        # --------------------------------------
-        # Display candidates
-        # --------------------------------------
-
-        print("--------------------------------")
-        print(
-            f"Properties within {SEARCH_RADIUS} metres:"
-        )
-
-        if not candidates:
-
-            print("❌ No nearby properties found.")
-
-        else:
-
-            for candidate in candidates:
-
-                (
-                    property_id,
-                    property_name,
-                    property_lat,
-                    property_lon,
-                    distance
-                ) = candidate
-
-                print(
-                    f"Property ID: {property_id} | "
-                    f"{property_name} | "
-                    f"{round(distance, 2)} m"
-                )
-
-        print("--------------------------------")
-
-        print(
-            f"✅ Frame {frame_id} saved."
-        )
-
-        print(
-            f"📍 GPS: "
-            f"{gps['latitude']}, "
-            f"{gps['longitude']}"
-        )
-
-        # --------------------------------------
-        # IMPORTANT:
-        # Do NOT insert into detections yet.
-        #
-        # We first need to determine which
-        # candidate property is actually being
-        # observed by the camera.
-        # --------------------------------------
-
-    except Exception as e:
-
-        print("Database Error:", e)
-
-# ============================================================
-# CLOSE DATABASE
-# ============================================================
-
-def close_database():
-
-    try:
-
-        cursor.close()
-        conn.close()
-
-        print("Database Closed")
-
-    except Exception as e:
-
-        print(e)
-
-
-# ============================================================
-# GET CONNECTION
-# ============================================================
 
 def get_db_connection():
+    """Open a new connection. The caller is responsible for closing it."""
 
-    return psycopg2.connect(
-        host="localhost",
-        database="geovision",
-        user="geovision_user",
-        password="GeoVisionDB@123",
-        port=5432
-    )
+    try:
+        import psycopg2
+    except Exception as exc:  # pragma: no cover - depends on environment
+        raise DatabaseUnavailable(f"psycopg2 is not available: {exc}") from exc
+
+    try:
+        return psycopg2.connect(**_connection_kwargs())
+    except Exception as exc:
+        raise DatabaseUnavailable(f"Could not connect to PostgreSQL: {exc}") from exc
+
+
+@contextmanager
+def db_cursor(commit: bool = False):
+    """Connection + cursor with guaranteed cleanup.
+
+    ``commit=True`` commits on success and rolls back on any exception.
+    """
+
+    connection = get_db_connection()
+    cursor = connection.cursor()
+    try:
+        yield cursor
+        if commit:
+            connection.commit()
+    except Exception:
+        if commit:
+            connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def check_connection() -> dict:
+    """Health probe. Never raises -- reports."""
+
+    try:
+        with db_cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+        return {"connected": True, "error": None}
+    except Exception as exc:
+        return {"connected": False, "error": str(exc)}
+
+
+# ---------------------------------------------------------------------------
+# RFID -> collector
+# ---------------------------------------------------------------------------
+
+
+def collector_for_rfid(rfid_id: str) -> Optional[str]:
+    """Resolve an RFID tag to its assigned collector, or ``None``.
+
+    This is the identity half of RFID binding: the vision layer receives it
+    as an injected callable so it never imports this module.
+    """
+
+    if not rfid_id:
+        return None
+
+    try:
+        with db_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT collector_id
+                FROM rfids
+                WHERE rfid_id = %s
+                  AND status = 'ASSIGNED'
+                  AND collector_id IS NOT NULL
+                """,
+                (rfid_id,),
+            )
+            row = cursor.fetchone()
+            return row[0] if row else None
+    except DatabaseUnavailable as exc:
+        logger.warning("RFID lookup unavailable: %s", exc)
+        return None
+    except Exception as exc:
+        logger.error("RFID lookup failed for %s: %s", rfid_id, exc)
+        return None
