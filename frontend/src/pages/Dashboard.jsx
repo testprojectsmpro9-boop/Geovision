@@ -1,26 +1,20 @@
-import { useState } from "react";
-import PropertyCard from "../components/PropertyCard";
-import { useEffect } from "react";
-import Header from "../components/Header";
+import { useState, useEffect } from "react";
 
+import Header from "../components/Header";
 import CameraPreview from "../components/CameraPreview";
 import StatusCards from "../components/StatusCards";
 import ControlPanel from "../components/ControlPanel";
 
+
 function Dashboard() {
-    // ==============================
-    // Dashboard State
-    // ==============================
+
+    // ==========================================
+    // CAMERA STATE
+    // ==========================================
 
     const [cameraConnected, setCameraConnected] = useState(false);
 
     const [streaming, setStreaming] = useState(false);
-
-    const [recorderStatus, setRecorderStatus] = useState("Idle");
-
-    const [gpsConnected, setGpsConnected] = useState(false);
-
-    const [databaseConnected, setDatabaseConnected] = useState(false);
 
     const [fps, setFps] = useState(0);
 
@@ -32,377 +26,652 @@ function Dashboard() {
 
     const [frames, setFrames] = useState(0);
 
-    const [savedFile, setSavedFile] = useState("No recording saved yet");
-    const [property, setProperty] = useState(null);
-
     const [previewMessage, setPreviewMessage] = useState(
         "Camera is currently inactive"
     );
+
+
+    // ==========================================
+    // PEOPLE TRACKING STATE
+    // ==========================================
+
+    const [people, setPeople] = useState([]);
+
+
+    // ==========================================
+    // FETCH CAMERA STATS
+    // ==========================================
+
     useEffect(() => {
-    if (!streaming) return;
 
-    const fetchStats = async () => {
-        try {
-            const response = await fetch("http://127.0.0.1:8000/stats");
-            const data = await response.json();
-            console.log("Latest detection:", data);
-            
+        if (!streaming) return;
 
-            setFps(data.fps);
-            setResolution(data.resolution);
-            setRecording(data.recording);
-            setDuration(data.duration);
-            setFrames(data.frames);
-        } catch (err) {
-            console.error(err);
-        }
-    };
 
-    fetchStats();
+        const fetchStats = async () => {
 
-    const interval = setInterval(fetchStats, 1000);
+            try {
 
-    return () => clearInterval(interval);
-}, [streaming]);
-useEffect(() => {
+                const response = await fetch(
+                    "http://127.0.0.1:8000/stats"
+                );
 
-    if (!streaming) return;
+                const data = await response.json();
 
-    const fetchLatestDetection = async () => {
+
+                setFps(data.fps);
+
+                setResolution(data.resolution);
+
+                setRecording(data.recording);
+
+                setDuration(data.duration);
+
+                setFrames(data.frames);
+
+            }
+
+            catch (err) {
+
+                console.error(
+                    "STATS ERROR:",
+                    err
+                );
+
+            }
+
+        };
+
+
+        fetchStats();
+
+
+        const interval = setInterval(
+            fetchStats,
+            1000
+        );
+
+
+        return () =>
+            clearInterval(interval);
+
+    }, [streaming]);
+
+
+    // ==========================================
+    // FETCH TRACKED PEOPLE
+    // ==========================================
+
+    useEffect(() => {
+
+        if (!streaming) return;
+
+
+        const fetchPeople = async () => {
+
+            try {
+
+                const response = await fetch(
+                    "http://127.0.0.1:8000/people"
+                );
+
+                const data = await response.json();
+
+
+                setPeople(
+                    data.people || []
+                );
+
+            }
+
+            catch (err) {
+
+                console.error(
+                    "PEOPLE ERROR:",
+                    err
+                );
+
+            }
+
+        };
+
+
+        fetchPeople();
+
+
+        const interval = setInterval(
+            fetchPeople,
+            500
+        );
+
+
+        return () =>
+            clearInterval(interval);
+
+    }, [streaming]);
+
+
+    // ==========================================
+    // CONNECT CAMERA
+    // ==========================================
+
+    const handleConnect = async () => {
 
         try {
 
             const response = await fetch(
-                "http://127.0.0.1:8000/latest_detection"
+                "http://127.0.0.1:8000/connect",
+                {
+                    method: "POST"
+                }
             );
 
-            const data = await response.json();
 
-            setProperty(data);
+            if (!response.ok) {
 
-        } catch (err) {
+                throw new Error(
+                    "Connection failed"
+                );
 
-            console.error(err);
+            }
+
+
+            setCameraConnected(true);
+
+            setPreviewMessage(
+                "Camera Connected"
+            );
+
+        }
+
+        catch (err) {
+
+            console.error(
+                "CONNECT ERROR:",
+                err
+            );
+
+            alert(
+                "Failed to connect camera"
+            );
 
         }
 
     };
 
-    fetchLatestDetection();
 
-    const interval = setInterval(fetchLatestDetection, 1000);
-
-    return () => clearInterval(interval);
-
-}, [streaming]);
-
-   
-
-    // ==============================
-    // Temporary Button Functions
-    // (Replace with backend API calls later)
-    // ==============================
-
-   const handleConnect = async () => {
-    console.log("1. Button clicked");
-
-    try {
-        console.log("2. Sending request");
-
-        const response = await fetch("http://127.0.0.1:8000/connect", {
-            method: "POST",
-        });
-
-        console.log("3. Response received");
-        console.log(response);
-
-        const data = await response.json();
-
-        console.log("4. JSON parsed");
-        console.log(data);
-
-        if (!response.ok) {
-            throw new Error("Connection failed");
-        }
-
-        console.log("5. Updating React state");
-
-        setCameraConnected(true);
-        setPreviewMessage("Camera Connected");
-
-        console.log("6. Finished");
-
-    } catch (err) {
-        console.error("CONNECT ERROR:", err);
-        alert("Failed to connect camera");
-    }
-};
+    // ==========================================
+    // START STREAMING
+    // ==========================================
 
     const handleStartStreaming = async () => {
-  try {
-    const response = await fetch("http://127.0.0.1:8000/start", {
-      method: "POST",
-    });
 
-    if (!response.ok) {
-      throw new Error("Failed to start streaming");
-    }
+        try {
 
-    const data = await response.json();
-    console.log(data);
+            const response = await fetch(
+                "http://127.0.0.1:8000/start",
+                {
+                    method: "POST"
+                }
+            );
 
-    setRecording(true);
-    setStreaming(true);
-    setPreviewMessage("Streaming...");
 
-  } catch (err) {
-    console.error(err);
-    alert("Failed to start streaming");
-  }
-};
+            if (!response.ok) {
 
-    const handleStopStreaming = async () => {
-  try {
-    const response = await fetch("http://127.0.0.1:8000/stop", {
-      method: "POST",
-    });
+                throw new Error(
+                    "Failed to start streaming"
+                );
 
-    if (!response.ok) throw new Error("Failed to stop");
-
-    await response.json();
-
-    setRecording(false);
-    setStreaming(false);
-    setPreviewMessage("Camera Stopped");
-
-  } catch (err) {
-    console.error(err);
-  }
-};
-
-    const handleNotSegregated = async () => {
-
-    console.log("CURRENT PROPERTY:", property);
-
-    if (!property) {
-        alert("No detection available");
-        return;
-    }
-
-    const frameId = property.frame_id;
-    const propertyId = property.property?.property_id;
-
-    console.log("Frame ID:", frameId);
-    console.log("Property ID:", propertyId);
-
-    if (!frameId || !propertyId) {
-        alert("Frame or property ID is missing");
-        return;
-    }
-
-    try {
-
-        const response = await fetch(
-            `http://127.0.0.1:8000/detection/not-segregated?frame_id=${frameId}&property_id=${propertyId}`,
-            {
-                method: "POST"
             }
-        );
 
-        const data = await response.json();
 
-        console.log("UPDATE RESPONSE:", data);
+            setRecording(true);
 
-        if (!response.ok) {
-            throw new Error(data.detail || "Failed to update status");
+            setStreaming(true);
+
+            setPreviewMessage(
+                "Streaming..."
+            );
+
         }
 
-        setProperty(prev => ({
-            ...prev,
-            status: "Not Segregated"
-        }));
+        catch (err) {
 
-    } catch (err) {
+            console.error(err);
 
-        console.error("NOT SEGREGATED ERROR:", err);
-        alert(err.message);
+            alert(
+                "Failed to start streaming"
+            );
 
-    }
-};
-    // ==============================
+        }
+
+    };
+
+
+    // ==========================================
+    // STOP STREAMING
+    // ==========================================
+
+    const handleStopStreaming = async () => {
+
+        try {
+
+            const response = await fetch(
+                "http://127.0.0.1:8000/stop",
+                {
+                    method: "POST"
+                }
+            );
+
+
+            if (!response.ok) {
+
+                throw new Error(
+                    "Failed to stop"
+                );
+
+            }
+
+
+            await response.json();
+
+
+            setRecording(false);
+
+            setStreaming(false);
+
+            setPeople([]);
+
+            setPreviewMessage(
+                "Camera Stopped"
+            );
+
+        }
+
+        catch (err) {
+
+            console.error(
+                "STOP ERROR:",
+                err
+            );
+
+        }
+
+    };
+
+
+    // ==========================================
     // UI
-    // ==============================
+    // ==========================================
+
     return (
+
         <div className="dashboard">
 
             <Header />
 
+            <div
+                style={{
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    padding: "12px 24px 0"
+                }}
+            >
+                <button
+                    onClick={() => {
+                        window.location.href = "/garbage-collectors";
+                    }}
+                    style={{
+                        padding: "10px 16px",
+                        border: "none",
+                        borderRadius: "8px",
+                        background: "#111827",
+                        color: "#ffffff",
+                        fontWeight: "600",
+                        cursor: "pointer"
+                    }}
+                >
+                    👷 Garbage Collectors
+                </button>
+            </div>
+
+
             <div className="content">
 
-    <div
-        style={{
-            display: "flex",
-            flex: 1,
-            gap: "20px",
-            alignItems: "stretch",
-            minWidth: 0
-        }}
-    >
 
-        {/* ==============================
-            LEFT — NEARBY PROPERTIES
-        ============================== */}
-
-        <div
-            style={{
-                flex: "1 1 260px",
-                minWidth: "240px",
-                maxHeight: "600px",
-                overflowY: "auto",
-                background: "#ffffff",
-                borderRadius: "12px",
-                padding: "18px",
-                color: "#111827",
-                boxSizing: "border-box"
-            }}
-        >
-
-            <h2
+                <div
                 style={{
-                    marginTop: 0,
-                    marginBottom: "8px",
-                    color: "#111827"
+                    display: "grid",
+                    gridTemplateColumns: "280px minmax(0, 1fr) 280px",
+                    gap: "20px",
+                    width: "100%",
+                    alignItems: "stretch"
                 }}
             >
-                Nearby Properties
-            </h2>
+                                    
 
-            <p
-                style={{
-                    marginTop: 0,
-                    color: "#4b5563",
-                    fontSize: "14px"
-                }}
-            >
-                GPS search radius:{" "}
-                {property?.search_radius ?? 50} m
-            </p>
 
-            {property?.candidates?.length > 0 ? (
-
-                property.candidates.map((candidate) => (
+                    {/* =================================
+                        LEFT — TRACKED PEOPLE
+                    ================================= */}
 
                     <div
-                        key={candidate.property_id}
                         style={{
-                            padding: "14px",
-                            marginBottom: "10px",
-                            borderRadius: "8px",
-                            background: "#f5f5f5",
-                            border: "1px solid #e5e5e5",
-                            color: "#111827"
-                        }}
+    width: "100%",
+minWidth: 0,
+    maxHeight: "600px",
+    overflowY: "auto",
+    background: "#ffffff",
+    borderRadius: "12px",
+    padding: "18px",
+    color: "#111827",
+    boxSizing: "border-box"
+}}
                     >
 
                         <div
-                            style={{
-                                display: "flex",
-                                justifyContent: "space-between",
-                                alignItems: "center"
-                            }}
-                        >
+    style={{
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginBottom: "15px"
+    }}
+>
+    <h2
+        style={{
+            margin: 0,
+            color: "#111827"
+        }}
+    >
+        Tracked People
+    </h2>
 
-                            <strong
+    <span
+        style={{
+            background: "#111827",
+            color: "#ffffff",
+            padding: "5px 10px",
+            borderRadius: "20px",
+            fontSize: "13px",
+            fontWeight: "bold"
+        }}
+    >
+        {people.length}
+    </span>
+</div>
+
+
+                        
+
+
+                        {people.length > 0 ? (
+
+                            people.map((person) => (
+
+                                <div
+                                    key={person.id}
+                                    style={{
+                                        padding: "14px",
+                                        marginBottom: "10px",
+                                        borderRadius: "8px",
+                                        background: "#f5f5f5",
+                                        border: "1px solid #e5e5e5",
+                                        color: "#111827"
+                                    }}
+                                >
+
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            alignItems: "center"
+                                        }}
+                                    >
+
+                                        <strong>
+                                            Person ID
+                                        </strong>
+
+                                        <strong>
+                                            #{person.id}
+                                        </strong>
+
+                                    </div>
+
+
+                                    <div
+                                        style={{
+                                            marginTop: "8px",
+                                            fontSize: "13px",
+                                            color: "#4b5563"
+                                        }}
+                                    >
+
+                                        Type: Person
+
+                                    </div>
+
+
+                                    <div
+                                        style={{
+                                            marginTop: "4px",
+                                            fontSize: "13px",
+                                            color: "#4b5563"
+                                        }}
+                                    >
+
+                                        Confidence:{" "}
+
+                                        <strong>
+                                            {Math.round(
+                                                person.confidence * 100
+                                            )}%
+                                        </strong>
+
+                                    </div>
+
+
+                                    <div
+                                        style={{
+                                            marginTop: "4px",
+                                            fontSize: "12px",
+                                            color: "#6b7280"
+                                        }}
+                                    >
+
+                                        Track active
+
+                                    </div>
+
+                                </div>
+
+                            ))
+
+                        ) : (
+
+                            <div
                                 style={{
-                                    color: "#111827"
+                                    padding: "15px",
+                                    borderRadius: "8px",
+                                    background: "#f5f5f5",
+                                    color: "#6b7280"
                                 }}
                             >
-                                {candidate.property_name}
-                            </strong>
 
-                            <strong
-                                style={{
-                                    color: "#111827"
-                                }}
-                            >
-                                {candidate.distance} m
-                            </strong>
+                                No people detected.
 
-                        </div>
+                            </div>
+
+                        )}
+
+                    </div>
+
+
+                    {/* =================================
+                        CENTER — CAMERA
+                    ================================= */}
+
+                    <div
+                        
+    style={{
+        width: "100%",
+        minWidth: 0
+    }}
+>
+
+                        <CameraPreview
+                            previewMessage={
+                                previewMessage
+                            }
+                            recording={
+                                recording
+                            }
+                        />
+
+                    </div>
+
+
+                    {/* =================================
+                        RIGHT — TRACKING SUMMARY
+                    ================================= */}
+
+                    <div
+    style={{
+        width: "100%",
+        minWidth: 0
+    }}
+>
 
                         <div
                             style={{
-                                marginTop: "6px",
-                                fontSize: "13px",
-                                color: "#6b7280"
+                                background: "#ffffff",
+                                borderRadius: "12px",
+                                padding: "20px",
+                                color: "#111827"
                             }}
                         >
-                            Property ID: {candidate.property_id}
+
+                            <h2
+                                style={{
+                                    marginTop: 0
+                                }}
+                            >
+                                Person Tracking
+                            </h2>
+
+
+                            <hr />
+
+
+                            <p>
+                                <strong>
+                                    People Detected:
+                                </strong>{" "}
+
+                                {people.length}
+
+                            </p>
+
+
+                            <p>
+                                <strong>
+                                    Tracking:
+                                </strong>{" "}
+
+                                {streaming
+                                    ? "Active"
+                                    : "Inactive"}
+
+                            </p>
+
+
+                            <p>
+                                <strong>
+                                    Tracker:
+                                </strong>{" "}
+
+                                BoT-SORT
+
+                            </p>
+
+
+                            <p>
+                                <strong>
+                                    Detection:
+                                </strong>{" "}
+
+                                YOLO11n
+
+                            </p>
+
+
+                            <hr />
+
+
+                            <h3>
+                                Active IDs
+                            </h3>
+
+
+                            {people.length > 0 ? (
+
+                                people.map(
+                                    (person) => (
+
+                                        <div
+                                            key={person.id}
+                                            style={{
+                                                padding: "10px",
+                                                marginBottom: "8px",
+                                                borderRadius: "6px",
+                                                background: "#f3f4f6"
+                                            }}
+                                        >
+
+                                            ID #{person.id}
+
+                                            <span
+                                                style={{
+                                                    float: "right",
+                                                    fontWeight: "bold"
+                                                }}
+                                            >
+
+                                                {Math.round(
+                                                    person.confidence * 100
+                                                )}%
+
+                                            </span>
+
+                                        </div>
+
+                                    )
+                                )
+
+                            ) : (
+
+                                <p
+                                    style={{
+                                        color: "#6b7280"
+                                    }}
+                                >
+                                    No active tracks.
+                                </p>
+
+                            )}
+
                         </div>
 
                     </div>
 
-                ))
-
-            ) : (
-
-                <div
-                    style={{
-                        padding: "15px",
-                        borderRadius: "8px",
-                        background: "#f5f5f5",
-                        color: "#6b7280"
-                    }}
-                >
-                    No nearby properties detected.
                 </div>
 
-            )}
-
-        </div>
+            </div>
 
 
-        {/* ==============================
-            CENTER — CAMERA
-        ============================== */}
+            {/* =================================
+                STATUS
+            ================================= */}
 
-        <div
-            style={{
-                flex: "3 1 600px",
-                minWidth: 0
-            }}
-        >
-
-            <CameraPreview
-                previewMessage={previewMessage}
-                recording={recording}
-            />
-
-        </div>
-
-
-        {/* ==============================
-            RIGHT — CURRENT PROPERTY
-        ============================== */}
-
-        <div
-            style={{
-                flex: "1 1 280px",
-                minWidth: "260px"
-            }}
-        >
-
-            <PropertyCard property={property} />
-
-        </div>
-
-    </div>
-
-</div>
-
-                   
-
-            {/* Status */}
             <StatusCards
                 fps={fps}
                 resolution={resolution}
@@ -411,18 +680,40 @@ useEffect(() => {
                 frames={frames}
             />
 
-            {/* Controls */}
+
+            {/* =================================
+                CONTROLS
+            ================================= */}
+
             <ControlPanel
-                cameraConnected={cameraConnected}
-                recording={recording}
-                onConnect={handleConnect}
-                onStart={handleStartStreaming}
-                onStop={handleStopStreaming}
-                onCapture={handleNotSegregated}
+                cameraConnected={
+                    cameraConnected
+                }
+
+                recording={
+                    recording
+                }
+
+                onConnect={
+                    handleConnect
+                }
+
+                onStart={
+                    handleStartStreaming
+                }
+
+                onStop={
+                    handleStopStreaming
+                }
+
+                
             />
 
         </div>
+
     );
+
 }
+
 
 export default Dashboard;

@@ -8,9 +8,10 @@ from datetime import datetime
 
 conn = psycopg2.connect(
     host="localhost",
-    database="house_detection",
-    user="postgres",
-    password="Raiyan@123"
+    database="geovision",
+    user="geovision_user",
+    password="GeoVisionDB@123",
+    port=5432
 )
 
 conn.autocommit = True
@@ -221,7 +222,8 @@ def get_db_connection():
 
     return psycopg2.connect(
         host="localhost",
-        database="house_detection",
-        user="postgres",
-        password="Raiyan@123"
+        database="geovision",
+        user="geovision_user",
+        password="GeoVisionDB@123",
+        port=5432
     )

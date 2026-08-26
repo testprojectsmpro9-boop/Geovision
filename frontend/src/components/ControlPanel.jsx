@@ -4,7 +4,7 @@ function ControlPanel({
     onConnect,
     onStart,
     onStop,
-    onCapture,
+    
 }) {
     return (
         <div className="panel controls">
@@ -32,13 +32,7 @@ function ControlPanel({
                 Stop Streaming
             </button>
 
-            <button
-                className="btn capture-btn"
-                disabled={!recording}
-                onClick={onCapture}
-            >
-                Not Segregated
-            </button>
+            
 
             <div className="spacer"></div>
 
