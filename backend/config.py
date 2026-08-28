@@ -288,6 +288,97 @@ DB_PASSWORD: Optional[str] = os.environ.get("GEOVISION_DB_PASSWORD")
 
 
 # --------------------------------------------------------------------------
+# Source identity
+# --------------------------------------------------------------------------
+#
+# Every observation GeoVision emits carries the id of the sensor that produced
+# it. WASTRAQ uses these to tell one edge node from another; they are not
+# secrets and they are not derived from anything, so they are plain config.
+
+SOURCE_ID: str = env_str(
+    "WASTRAQ_SOURCE_ID",
+    env_str("GEOVISION_SOURCE_ID", "GEOVISION-D455-01"),
+)
+GPS_SOURCE_ID: str = env_str("GEOVISION_GPS_SOURCE_ID", "GEOVISION-GPS-01")
+RFID_SOURCE_ID: str = env_str("GEOVISION_RFID_SOURCE_ID", "GEOVISION-RFID-01")
+
+
+# --------------------------------------------------------------------------
+# WASTRAQ outbound integration
+# --------------------------------------------------------------------------
+#
+# GeoVision pushes observations to WASTRAQ; WASTRAQ decides what property they
+# belong to. No IP address is ever hard-coded -- the laptop running WASTRAQ
+# changes address between demos, so it is configuration, not source.
+
+#: e.g. http://192.168.1.23:8000 -- no trailing slash needed.
+WASTRAQ_BASE_URL: str = env_str("WASTRAQ_BASE_URL", "").rstrip("/")
+
+#: Off unless explicitly turned on. A checkout with no .env sends nothing.
+WASTRAQ_INTEGRATION_ENABLED: bool = env_bool("WASTRAQ_INTEGRATION_ENABLED", False)
+
+WASTRAQ_EVENTS_PATH: str = env_str(
+    "WASTRAQ_EVENTS_PATH", "/integrations/geovision/events"
+)
+
+#: Short. An unreachable WASTRAQ must never hold a sender thread for long.
+WASTRAQ_TIMEOUT_S: float = env_float("WASTRAQ_TIMEOUT_S", 2.0)
+
+#: Outbound TRACK_UPDATE rate *per track*. Camera tracking stays at full FPS;
+#: only the HTTP publishing is throttled. 0 disables track publishing.
+WASTRAQ_TRACK_PUBLISH_HZ: float = env_float("WASTRAQ_TRACK_PUBLISH_HZ", 5.0)
+
+#: Bounded in-memory retry buffer. When it is full the OLDEST event is
+#: dropped -- a stale position is worth less than a fresh one.
+WASTRAQ_QUEUE_MAX: int = env_int("WASTRAQ_QUEUE_MAX", 500)
+
+#: Wait this long before retrying a failed event.
+WASTRAQ_RETRY_BACKOFF_S: float = env_float("WASTRAQ_RETRY_BACKOFF_S", 5.0)
+
+#: Give up on an individual event after this many failed attempts.
+WASTRAQ_MAX_ATTEMPTS: int = env_int("WASTRAQ_MAX_ATTEMPTS", 5)
+
+#: Optional liveness beat, in seconds. 0 disables it.
+WASTRAQ_HEARTBEAT_S: float = env_float("WASTRAQ_HEARTBEAT_S", 0.0)
+
+#: Attach the current coarse fix to TRACK_UPDATE events. The fix stays in its
+#: own "gps" object -- it is never merged into the tracker observation.
+WASTRAQ_INCLUDE_GPS: bool = env_bool("WASTRAQ_INCLUDE_GPS", True)
+
+
+# --------------------------------------------------------------------------
+# Evidence clip buffer
+# --------------------------------------------------------------------------
+#
+# A rolling buffer of recent annotated frames, kept JPEG-encoded so memory
+# stays bounded and small. Raw 640x480x3 at 30 FPS for 20 s would be ~550 MB;
+# JPEG at EVIDENCE_CAPTURE_HZ is a few MB.
+
+EVIDENCE_ENABLED: bool = env_bool("GEOVISION_EVIDENCE_ENABLED", True)
+
+EVIDENCE_DIR: Path = Path(
+    env_str("GEOVISION_EVIDENCE_DIR", str(BASE_DIR / "evidence_clips"))
+)
+
+#: Rolling window retained in memory.
+EVIDENCE_BUFFER_S: float = env_float("GEOVISION_EVIDENCE_BUFFER_S", 20.0)
+
+#: Frames retained per second. Deliberately below camera FPS: the buffer is
+#: evidence, not a broadcast feed, and encoding every frame would tax the
+#: capture loop for no benefit.
+EVIDENCE_CAPTURE_HZ: float = env_float("GEOVISION_EVIDENCE_CAPTURE_HZ", 10.0)
+
+#: Clip window around a trigger: T-PRE .. T+POST.
+EVIDENCE_PRE_S: float = env_float("GEOVISION_EVIDENCE_PRE_S", 10.0)
+EVIDENCE_POST_S: float = env_float("GEOVISION_EVIDENCE_POST_S", 3.0)
+
+EVIDENCE_JPEG_QUALITY: int = env_int("GEOVISION_EVIDENCE_JPEG_QUALITY", 70)
+
+#: Save a clip automatically when an RFID tap resolves to a track.
+EVIDENCE_AUTO_ON_RFID: bool = env_bool("GEOVISION_EVIDENCE_AUTO_ON_RFID", True)
+
+
+# --------------------------------------------------------------------------
 # Captured frames (legacy static mount)
 # --------------------------------------------------------------------------
 
@@ -302,3 +393,5 @@ def ensure_runtime_dirs() -> None:
     CAPTURED_FRAMES_DIR.mkdir(parents=True, exist_ok=True)
     if SAVE_PERSON_CROPS:
         PERSON_CROP_DIR.mkdir(parents=True, exist_ok=True)
+    if EVIDENCE_ENABLED:
+        EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)

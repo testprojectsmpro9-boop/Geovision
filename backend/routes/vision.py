@@ -60,15 +60,26 @@ def people():
 
     Pedestrians are included with ``is_authorized_picker: false``. Filtering
     them out is the caller's decision, not the pipeline's.
+
+    Each entry carries the normalised WASTRAQ track shape -- ``bbox`` as an
+    object, ``depth_m`` and camera-relative XYZ, ``depth_valid`` -- plus
+    ``id`` / ``confidence`` / ``bbox_xyxy`` aliases so older consumers keep
+    working.
     """
 
-    tracked = pipeline.people()
-    return {
-        "session_id": worker_registry.session_id,
-        "count": len(tracked),
-        "authorized_count": sum(1 for p in tracked if p["is_authorized_picker"]),
-        "people": tracked,
-    }
+    return pipeline.tracks()
+
+
+@router.get("/tracks")
+def tracks():
+    """Alias of :func:`people`, named for what WASTRAQ ingests.
+
+    Same payload, same envelope. Two names because the dashboard has always
+    called it "people" and the integration contract calls it "tracks";
+    renaming either would break something for no gain.
+    """
+
+    return pipeline.tracks()
 
 
 @router.get("/observations")

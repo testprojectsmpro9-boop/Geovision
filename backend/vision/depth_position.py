@@ -161,7 +161,22 @@ def deproject(
     }
 
 
-def estimate_camera_position(
+#: Shape returned by :func:`describe_person_depth` when nothing is measurable.
+#: Every key is always present so consumers never branch on missing fields --
+#: ``depth_valid`` is the single flag that says whether the numbers are real.
+_EMPTY_DEPTH = {
+    "depth_m": None,
+    "camera_x_m": None,
+    "camera_y_m": None,
+    "camera_z_m": None,
+    "relative_x_m": None,
+    "relative_forward_m": None,
+    "depth_valid": False,
+    "depth_status": "NO_DEPTH",
+}
+
+
+def describe_person_depth(
     bbox: Sequence[int],
     depth_image,
     intrinsics: Optional[CameraIntrinsics],
@@ -169,14 +184,36 @@ def estimate_camera_position(
     patch_radius: int = 4,
     min_m: float = 0.2,
     max_m: float = 12.0,
-) -> Optional[dict]:
-    """Full path: box -> representative point -> depth -> XYZ.
+) -> dict:
+    """Per-track depth in the flat form WASTRAQ consumes.
 
-    ``None`` at any missing input. Depth is never mandatory.
+    Always returns a dict with the same keys. ``depth_valid`` is false and the
+    numbers are ``None`` whenever depth could not be measured -- there is no
+    sentinel distance that could be mistaken for a real one.
+
+    ``depth_status`` says *why*, which is what makes a field failure
+    diagnosable instead of merely absent:
+
+    * ``OK``               -- measured
+    * ``NO_DEPTH_FRAME``   -- no depth image this frame (or depth disabled)
+    * ``NO_INTRINSICS``    -- camera did not report usable intrinsics
+    * ``NO_DEPTH_SCALE``   -- camera did not report a depth scale
+    * ``NO_VALID_SAMPLES`` -- every pixel in the patch was a hole or
+      out of the [min_m, max_m] range
+    * ``DEPROJECTION_FAILED`` -- depth measured but XYZ could not be derived
     """
 
-    if depth_image is None or intrinsics is None or not depth_scale:
-        return None
+    result = dict(_EMPTY_DEPTH)
+
+    if depth_image is None:
+        result["depth_status"] = "NO_DEPTH_FRAME"
+        return result
+    if intrinsics is None or not intrinsics.is_valid():
+        result["depth_status"] = "NO_INTRINSICS"
+        return result
+    if not depth_scale:
+        result["depth_status"] = "NO_DEPTH_SCALE"
+        return result
 
     u, v = representative_point(bbox)
     depth_m = sample_depth_m(
@@ -189,6 +226,59 @@ def estimate_camera_position(
         max_m=max_m,
     )
     if depth_m is None:
-        return None
+        result["depth_status"] = "NO_VALID_SAMPLES"
+        return result
 
-    return deproject(intrinsics, u, v, depth_m)
+    point = deproject(intrinsics, u, v, depth_m)
+    if point is None:
+        result["depth_m"] = round(float(depth_m), 3)
+        result["depth_status"] = "DEPROJECTION_FAILED"
+        return result
+
+    return {
+        "depth_m": round(float(depth_m), 3),
+        "camera_x_m": point["x"],
+        "camera_y_m": point["y"],
+        "camera_z_m": point["z"],
+        # Aliases WASTRAQ reads directly. Same numbers, named for the
+        # consumer's frame of reference: +x right of the camera, +z forward.
+        "relative_x_m": point["x"],
+        "relative_forward_m": point["z"],
+        "depth_valid": True,
+        "depth_status": "OK",
+    }
+
+
+def estimate_camera_position(
+    bbox: Sequence[int],
+    depth_image,
+    intrinsics: Optional[CameraIntrinsics],
+    depth_scale: Optional[float],
+    patch_radius: int = 4,
+    min_m: float = 0.2,
+    max_m: float = 12.0,
+) -> Optional[dict]:
+    """Full path: box -> representative point -> depth -> XYZ.
+
+    ``None`` at any missing input. Depth is never mandatory.
+
+    Kept in its original ``{x, y, z}`` shape because the dashboard renders it;
+    :func:`describe_person_depth` is the richer form used for integration.
+    """
+
+    described = describe_person_depth(
+        bbox=bbox,
+        depth_image=depth_image,
+        intrinsics=intrinsics,
+        depth_scale=depth_scale,
+        patch_radius=patch_radius,
+        min_m=min_m,
+        max_m=max_m,
+    )
+    if not described["depth_valid"]:
+        return None
+    return {
+        "x": described["camera_x_m"],
+        "y": described["camera_y_m"],
+        "z": described["camera_z_m"],
+    }

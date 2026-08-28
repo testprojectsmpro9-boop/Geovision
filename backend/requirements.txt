@@ -27,6 +27,11 @@ pyrealsense2 ; platform_machine != "arm64" or sys_platform != "darwin"
 # --- Database -------------------------------------------------------------
 psycopg2-binary
 
+# --- WASTRAQ integration --------------------------------------------------
+# None. The outbound client uses urllib from the standard library on
+# purpose: one JSON POST does not justify another wheel that has to install
+# on both a Windows laptop and a Mac.
+
 # --- Tests ----------------------------------------------------------------
 # pytest is only needed to run the suite:
 #     pip install pytest && pytest backend/tests -v

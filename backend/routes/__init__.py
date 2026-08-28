@@ -1,10 +1,18 @@
 """FastAPI routers.
 
-``vision``, ``rfid`` and ``location`` are the upgraded subsystems.
-``collectors`` is preserved CRUD. ``legacy`` is quarantined demo-only
-proximity matching that nothing new should depend on.
+``vision``, ``rfid``, ``location`` and ``integration`` are the upgraded
+subsystems. ``collectors`` is preserved CRUD. ``legacy`` is quarantined
+demo-only proximity matching that nothing new should depend on -- and that is
+never included in a WASTRAQ event.
 """
 
-from . import collectors, legacy, location, rfid, vision
+from . import collectors, integration, legacy, location, rfid, vision
 
-__all__ = ["vision", "rfid", "location", "collectors", "legacy"]
+__all__ = [
+    "vision",
+    "rfid",
+    "location",
+    "integration",
+    "collectors",
+    "legacy",
+]

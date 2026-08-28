@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from .camera import CameraUnavailable, FrameSource, build_source
-from .depth_position import estimate_camera_position
+from .depth_position import describe_person_depth
 from .detector import PersonCropWriter, PersonDetector
 from .track_history import TrackHistory
 from .types import PersonDetection
@@ -34,7 +34,29 @@ logger = logging.getLogger(__name__)
 
 
 def _iso(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+    """ISO-8601 UTC with an explicit ``Z`` and millisecond precision.
+
+    Two machines with two clocks have to agree on when things happened, so
+    the format is fixed and absolute -- never a frame index, never a naive
+    local time.
+    """
+
+    moment = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+    return f"{moment.strftime('%Y-%m-%dT%H:%M:%S')}.{moment.microsecond // 1000:03d}Z"
+
+
+#: Depth keys copied verbatim from :func:`describe_person_depth` onto every
+#: observation, so the outbound schema has one source of truth.
+DEPTH_KEYS = (
+    "depth_m",
+    "camera_x_m",
+    "camera_y_m",
+    "camera_z_m",
+    "relative_x_m",
+    "relative_forward_m",
+    "depth_valid",
+    "depth_status",
+)
 
 
 class VisionPipeline:
@@ -46,11 +68,17 @@ class VisionPipeline:
         registry: WorkerRegistry,
         history: TrackHistory,
         location_service=None,
+        publisher=None,
+        clip_buffer=None,
     ) -> None:
         self.settings = settings
         self.registry = registry
         self.history = history
         self.location_service = location_service
+        # Both optional and both fire-and-forget. Neither may block, raise
+        # into, or otherwise reach back into the capture loop.
+        self.publisher = publisher
+        self.clip_buffer = clip_buffer
 
         self.source: Optional[FrameSource] = None
         self.detector = PersonDetector(
@@ -79,6 +107,7 @@ class VisionPipeline:
         self.frames_processed = 0
         self.fps = 0.0
         self.started_at: Optional[float] = None
+        self.track_events_published = 0
 
     # -- lifecycle --------------------------------------------------------
 
@@ -138,6 +167,11 @@ class VisionPipeline:
         session_id = self.registry.start_session()
         self.detector.reset_tracker()
         self.history.clear()
+        if self.publisher is not None:
+            # Track ids restart with the session; so must their throttles.
+            self.publisher.reset_rate_limiter()
+        if self.clip_buffer is not None:
+            self.clip_buffer.clear()
 
         self.running = True
         self.recording = True
@@ -204,6 +238,12 @@ class VisionPipeline:
                     self._latest_depth = depth
                     self._observations = observations
 
+                # Both of these are best-effort side channels. They are
+                # wrapped individually so a failure in one cannot stop
+                # capture or suppress the other.
+                self._buffer_evidence_frame(annotated, now)
+                self._publish_observations(observations, now)
+
                 self.frames_processed += 1
 
                 if now > previous:
@@ -246,35 +286,92 @@ class VisionPipeline:
         for detection in detections:
             binding = self.registry.binding_for_track(detection.track_id, now=now)
 
-            camera_position = None
-            if self.settings.DEPTH_ENABLED:
-                camera_position = estimate_camera_position(
-                    bbox=detection.bbox,
-                    depth_image=depth_image,
-                    intrinsics=intrinsics,
-                    depth_scale=depth_scale,
-                    patch_radius=self.settings.DEPTH_PATCH_RADIUS,
-                    min_m=self.settings.DEPTH_MIN_M,
-                    max_m=self.settings.DEPTH_MAX_M,
-                )
-
-            observations.append(
-                {
-                    "session_id": session_id,
-                    "timestamp": _iso(now),
-                    "track_id": detection.track_id,
-                    "bbox": list(detection.bbox),
-                    "detection_confidence": round(detection.confidence, 3),
-                    "is_authorized_picker": binding is not None,
-                    "collector_id": binding.collector_id if binding else None,
-                    "rfid_id": binding.rfid_id if binding else None,
-                    "identity_confidence": binding.confidence if binding else None,
-                    "camera_position_m": camera_position,
-                    "location": location,
-                }
+            depth = describe_person_depth(
+                bbox=detection.bbox,
+                depth_image=depth_image if self.settings.DEPTH_ENABLED else None,
+                intrinsics=intrinsics,
+                depth_scale=depth_scale,
+                patch_radius=self.settings.DEPTH_PATCH_RADIUS,
+                min_m=self.settings.DEPTH_MIN_M,
+                max_m=self.settings.DEPTH_MAX_M,
             )
 
+            observation = {
+                "session_id": session_id,
+                "source_id": getattr(self.settings, "SOURCE_ID", "GEOVISION"),
+                "timestamp": _iso(now),
+                "timestamp_epoch": now,
+                "track_id": detection.track_id,
+                "bbox": list(detection.bbox),
+                "detection_confidence": round(detection.confidence, 3),
+                "is_authorized_picker": binding is not None,
+                "collector_id": binding.collector_id if binding else None,
+                "rfid_id": binding.rfid_id if binding else None,
+                "identity_confidence": binding.confidence if binding else None,
+                # Preserved {x, y, z} shape -- the dashboard renders it.
+                "camera_position_m": (
+                    {
+                        "x": depth["camera_x_m"],
+                        "y": depth["camera_y_m"],
+                        "z": depth["camera_z_m"],
+                    }
+                    if depth["depth_valid"]
+                    else None
+                ),
+                "location": location,
+            }
+            for key in DEPTH_KEYS:
+                observation[key] = depth[key]
+
+            observations.append(observation)
+
         return observations
+
+    # -- side channels ----------------------------------------------------
+
+    def _buffer_evidence_frame(self, frame, now: float) -> None:
+        if self.clip_buffer is None:
+            return
+        try:
+            self.clip_buffer.add_frame(frame, timestamp=now)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("Evidence buffering failed: %r", exc)
+
+    def _publish_observations(self, observations: List[dict], now: float) -> None:
+        """Hand due observations to the outbound publisher.
+
+        The publisher enqueues and returns; no HTTP happens on this thread.
+        Rate limiting is per track, so the camera keeps running at full FPS
+        while WASTRAQ sees roughly ``WASTRAQ_TRACK_PUBLISH_HZ`` per person.
+        """
+
+        if self.publisher is None:
+            return
+        try:
+            from integration.events import track_update_event
+
+            for observation in observations:
+                track_id = observation.get("track_id")
+                if track_id is None:
+                    continue
+                if not self.publisher.should_publish_track(track_id, now=now):
+                    continue
+                event = track_update_event(
+                    source_id=observation["source_id"],
+                    observation=observation,
+                    timestamp=now,
+                    gps=(
+                        observation.get("location")
+                        if getattr(self.settings, "WASTRAQ_INCLUDE_GPS", True)
+                        else None
+                    ),
+                    session_id=observation.get("session_id"),
+                )
+                if self.publisher.publish(event):
+                    self.track_events_published += 1
+                    self.publisher.last_track_sent_at = now
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("Outbound publish failed: %r", exc)
 
     # -- accessors --------------------------------------------------------
 
@@ -282,21 +379,52 @@ class VisionPipeline:
         with self._frame_lock:
             return list(self._observations)
 
-    def people(self) -> List[dict]:
-        """Compact per-track view for the dashboard."""
+    @staticmethod
+    def normalize(observation: dict) -> dict:
+        """One observation in the shape ``/people`` and ``/tracks`` return.
 
-        return [
-            {
-                "track_id": o["track_id"],
-                "bbox": o["bbox"],
-                "detection_confidence": o["detection_confidence"],
-                "is_authorized_picker": o["is_authorized_picker"],
-                "collector_id": o["collector_id"],
-                "identity_confidence": o["identity_confidence"],
-                "camera_position_m": o["camera_position_m"],
-            }
-            for o in self.observations()
-        ]
+        ``bbox`` is an object because that is what the WASTRAQ-facing schema
+        specifies; ``bbox_xyxy``, ``id`` and ``confidence`` are kept as
+        aliases so nothing that read the older shape breaks.
+        """
+
+        x1, y1, x2, y2 = observation["bbox"]
+        normalized = {
+            "track_id": observation["track_id"],
+            # Backward-compatible aliases.
+            "id": observation["track_id"],
+            "confidence": observation["detection_confidence"],
+            "detection_confidence": observation["detection_confidence"],
+            "bbox": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
+            "bbox_xyxy": [x1, y1, x2, y2],
+            "is_authorized_picker": observation["is_authorized_picker"],
+            "collector_id": observation["collector_id"],
+            "identity_confidence": observation["identity_confidence"],
+            "camera_position_m": observation["camera_position_m"],
+        }
+        for key in DEPTH_KEYS:
+            normalized[key] = observation.get(key)
+        return normalized
+
+    def people(self) -> List[dict]:
+        """Compact per-track view for the dashboard and for WASTRAQ."""
+
+        return [self.normalize(o) for o in self.observations()]
+
+    def tracks(self) -> dict:
+        """The full normalised track payload, envelope included."""
+
+        people = self.people()
+        return {
+            "timestamp": _iso(time.time()),
+            "source_id": getattr(self.settings, "SOURCE_ID", "GEOVISION"),
+            "session_id": self.registry.session_id,
+            "count": len(people),
+            "authorized_count": sum(
+                1 for person in people if person["is_authorized_picker"]
+            ),
+            "people": people,
+        }
 
     def jpeg_frame(self) -> Optional[bytes]:
         with self._frame_lock:
@@ -345,6 +473,8 @@ class VisionPipeline:
             "session_id": self.registry.session_id,
             "backend": self.settings.CAMERA_BACKEND,
             "depth_available": self.depth_available,
+            "source_id": getattr(self.settings, "SOURCE_ID", "GEOVISION"),
+            "track_events_published": self.track_events_published,
             "detector_loaded": self.detector.loaded,
             "detector_error": self.detector.load_error,
             "last_error": self.last_error,

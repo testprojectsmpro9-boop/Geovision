@@ -16,7 +16,11 @@ RFID says "who", the evidence zone says "which track". Nobody is a garbage
 worker for having been detected first.
 """
 
-from .depth_position import CameraIntrinsics, estimate_camera_position
+from .depth_position import (
+    CameraIntrinsics,
+    describe_person_depth,
+    estimate_camera_position,
+)
 from .rfid_binding import RFIDBindingService, RFIDEvidenceZone, resolve_tap
 from .track_history import TrackHistory
 from .types import (
@@ -31,6 +35,7 @@ from .worker_registry import WorkerRegistry
 
 __all__ = [
     "CameraIntrinsics",
+    "describe_person_depth",
     "estimate_camera_position",
     "RFIDBindingService",
     "RFIDEvidenceZone",

@@ -41,3 +41,6 @@ frames/
 # OS
 .DS_Store
 Thumbs.db
+
+# GeoVision evidence clips (local footage, never committed)
+evidence_clips/

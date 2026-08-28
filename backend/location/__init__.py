@@ -15,6 +15,7 @@ from .base import (
     validate_fix,
 )
 from .mock import MockLocationProvider
+from .normalized import normalized_gps
 from .pushed import (
     BrowserLocationProvider,
     PhoneLocationProvider,
@@ -30,6 +31,7 @@ __all__ = [
     "LocationFix",
     "LocationProvider",
     "validate_fix",
+    "normalized_gps",
     "MockLocationProvider",
     "PhoneLocationProvider",
     "BrowserLocationProvider",

@@ -1,9 +1,12 @@
-"""Phone / laptop location ingestion.
+"""Phone / laptop location ingestion, and the normalised GPS view of it.
 
 A browser -- on a phone or on either laptop -- calls
 ``navigator.geolocation.watchPosition`` and POSTs each fix here. No native
 app, no serial device, no OS-specific location call, so the same path works
 on Windows and macOS.
+
+Nothing in this module turns a position into a property. That conversion
+needs surveyed service-zone geometry, which lives in WASTRAQ.
 """
 
 from __future__ import annotations
@@ -12,7 +15,8 @@ import logging
 
 from fastapi import APIRouter, HTTPException
 
-from location import InvalidLocation
+import config
+from location import InvalidLocation, normalized_gps
 from schemas import LocationIn
 from services import location_service
 
@@ -54,3 +58,20 @@ def current_location():
         "fix": fix.to_dict(location_service.max_age_s) if fix else None,
         "service": location_service.describe(),
     }
+
+
+@router.get("/gps")
+def gps():
+    """The same position in the normalised GPS shape WASTRAQ expects.
+
+    ``altitude_m``, ``speed_mps``, ``hdop`` and ``satellites`` are always
+    ``null``: there is no GNSS receiver here to measure them. They are
+    present-and-null rather than missing so the absence is a statement
+    instead of looking like a parse failure.
+    """
+
+    return normalized_gps(
+        fix=location_service.current_fix(),
+        source_id=config.GPS_SOURCE_ID,
+        max_age_s=location_service.max_age_s,
+    )
