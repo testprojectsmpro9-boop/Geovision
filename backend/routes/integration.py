@@ -13,12 +13,13 @@ import time
 from fastapi import APIRouter, HTTPException
 
 import config
-from integration import evidence_ready_event, heartbeat_event
+from integration import heartbeat_event
 from location.base import parse_timestamp
 from schemas import EvidenceRequestIn
 from services import (
     clip_buffer,
     integration_status,
+    publish_evidence_ready,
     publisher,
     wastraq_client,
     worker_registry,
@@ -88,8 +89,12 @@ def request_evidence(payload: EvidenceRequestIn):
     """Manually capture ``T-pre .. T+post`` from the rolling buffer.
 
     Returns immediately with a ``PENDING`` clip; the file appears once the
-    trailing seconds have elapsed, and an ``EVIDENCE_READY`` event is
-    published then -- not now.
+    trailing seconds have elapsed, and an ``EVIDENCE_READY`` event -- carrying
+    the retrieval URL -- is published then, not now.
+
+    Repeat calls are safe and produce independent clips: each gets its own
+    ``clip_id``, so WASTRAQ's ``(source_id, clip_id)`` dedup keeps one row per
+    clip rather than collapsing two genuine captures into one.
     """
 
     try:
@@ -97,29 +102,13 @@ def request_evidence(payload: EvidenceRequestIn):
     except Exception:
         trigger = time.time()
 
-    def _on_ready(clip) -> None:
-        if clip.status != "READY" or not clip.file_path:
-            return
-        publisher.publish(
-            evidence_ready_event(
-                source_id=config.SOURCE_ID,
-                clip_id=clip.clip_id,
-                file_path=clip.file_path,
-                start_time=clip.start_time,
-                end_time=clip.end_time,
-                track_id=clip.track_id,
-                rfid_event_id=clip.rfid_event_id,
-                frame_count=clip.frame_count,
-                session_id=clip.session_id,
-            )
-        )
-
     clip = clip_buffer.request_clip(
         trigger_time=trigger,
         track_id=payload.track_id,
         rfid_event_id=payload.rfid_event_id,
+        episode_id=payload.episode_id,
         session_id=worker_registry.session_id,
-        on_ready=_on_ready,
+        on_ready=publish_evidence_ready,
     )
     return clip.to_dict()
 

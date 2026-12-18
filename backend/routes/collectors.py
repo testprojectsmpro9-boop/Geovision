@@ -166,7 +166,23 @@ def get_rfids():
 
 
 @router.post("/rfids/assign")
-def assign_rfid(collector_id: str, rfid_id: str):
+def assign_rfid(collector_id: str, rfid_id: str, register_if_unknown: bool = False):
+    """Assign a card to a collector.
+
+    ``register_if_unknown`` exists for the enrolment flow, where the UID comes
+    off a physical card the RC522 has just read and therefore cannot already
+    be a row. It defaults to **False**, so every pre-existing caller -- the
+    manual-entry path in the dashboard included -- keeps the original
+    behaviour of 404-ing on an unknown ``rfid_id``, and a typo can still not
+    conjure a card into existence. Only the explicit "Scan RFID Card" modal
+    passes it.
+
+    Registration is idempotent and happens inside the same transaction as the
+    assignment: a card is created ``AVAILABLE`` and then goes through the
+    identical ownership checks below, so a UID that is already held by
+    someone else still yields the 409 rather than being quietly re-created.
+    """
+
     try:
         with db_cursor(commit=True) as cursor:
             cursor.execute(
@@ -177,6 +193,25 @@ def assign_rfid(collector_id: str, rfid_id: str):
                 raise HTTPException(
                     status_code=404, detail="Garbage collector not found"
                 )
+
+            if register_if_unknown:
+                # Insert only when genuinely absent. Written as a guarded
+                # INSERT rather than ON CONFLICT so it does not depend on a
+                # particular unique-constraint name, and so an existing card
+                # is left exactly as it is -- its current owner survives to be
+                # checked below.
+                cursor.execute(
+                    "SELECT 1 FROM rfids WHERE rfid_id = %s",
+                    (rfid_id,),
+                )
+                if cursor.fetchone() is None:
+                    cursor.execute(
+                        """
+                        INSERT INTO rfids (rfid_id, status, waste_state)
+                        VALUES (%s, 'AVAILABLE', 'SEGREGATED')
+                        """,
+                        (rfid_id,),
+                    )
 
             cursor.execute(
                 """

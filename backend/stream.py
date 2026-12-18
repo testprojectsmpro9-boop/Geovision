@@ -55,3 +55,6 @@ class VideoStreamer:
 
 
 video_stream = VideoStreamer()
+from services import demo_pipeline
+
+demo_video_stream = VideoStreamer(pipeline=demo_pipeline)

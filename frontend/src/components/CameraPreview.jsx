@@ -1,6 +1,17 @@
 import { API_BASE } from "../api";
 
-function CameraPreview({ previewMessage, recording }) {
+function CameraPreview({
+    previewMessage,
+    recording,
+    feedPath = "/video_feed",
+    session = 0,
+    children = null,
+}) {
+
+    // One URL per streaming session. A per-render timestamp gave the MJPEG
+    // <img> a new src on every parent re-render, reconnecting the stream.
+    const feedUrl = recording ? `${API_BASE}${feedPath}?session=${session}` : null;
+
     return (
         <div className="panel preview">
 
@@ -8,11 +19,12 @@ function CameraPreview({ previewMessage, recording }) {
                 LIVE CAMERA PREVIEW
             </h2>
 
-            <div className="preview-screen">
+            {/* Relative so an overlay (children) can sit exactly over the feed. */}
+            <div className="preview-screen" style={{ position: "relative" }}>
 
-                {recording ? (
+                {feedUrl ? (
                     <img
-                        src={`${API_BASE}/video_feed?t=${Date.now()}`}
+                        src={feedUrl}
                         alt="Live Camera"
                         style={{
                             width: "100%",
@@ -26,6 +38,8 @@ function CameraPreview({ previewMessage, recording }) {
                         {previewMessage}
                     </div>
                 )}
+
+                {feedUrl && children}
 
             </div>
 

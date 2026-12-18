@@ -1,14 +1,56 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 
 import Header from "../components/Header";
 import CameraPreview from "../components/CameraPreview";
 import StatusCards from "../components/StatusCards";
 import ControlPanel from "../components/ControlPanel";
-import TrackedPeople from "../components/TrackedPeople";
+import RecentHouses from "../components/RecentHouses";
 import SystemStatus from "../components/SystemStatus";
 import LocationPusher from "../components/LocationPusher";
+import PropertyCard from "../components/PropertyCard";
+import DetectionOverlay from "../components/DetectionOverlay";
+import SelectedHouseCard from "../components/SelectedHouseCard";
+import LiveHousesList from "../components/LiveHousesList";
 
-import { API_BASE } from "../api";
+import {
+    API_BASE,
+    NOT_SEGREGATED,
+    SEGREGATED,
+    displayStatus,
+    getJSON,
+    houseKey,
+    markNotSegregated,
+} from "../api";
+
+// Property data is persisted, not live -- a slow refresh is plenty.
+const PROPERTY_POLL_MS = 5000;
+
+// Dashboard camera controls drive the house/building demo pipeline only.
+// The person-tracking pipeline keeps its own /start, /stop, /stats, /video_feed.
+const DEMO = {
+    connect: "/demo/connect",
+    start: "/demo/start",
+    stop: "/demo/stop",
+    stats: "/demo/stats",
+    videoFeed: "/demo/video_feed",
+};
+
+// House counts are derived from the persisted GET /frames records only.
+// Only an explicitly stored "Segregated" counts as segregated; unassessed
+// records (no stored status) are in neither the segregated nor the
+// not-segregated count.
+function countHouses(houses) {
+    const notSegregated = houses.filter(
+        (h) => h.segregation_status === NOT_SEGREGATED
+    ).length;
+    return {
+        total: houses.length,
+        segregated: houses.filter(
+            (h) => h.segregation_status === SEGREGATED
+        ).length,
+        notSegregated,
+    };
+}
 
 
 function Dashboard() {
@@ -23,11 +65,10 @@ function Dashboard() {
 
     const [fps, setFps] = useState(0);
 
-    const [resolution, setResolution] = useState("640 × 480");
-
     const [recording, setRecording] = useState(false);
 
-    const [duration, setDuration] = useState("00:00:00");
+    // Incremented per successful Start so each stream gets a fresh feed URL.
+    const [streamSession, setStreamSession] = useState(0);
 
     const [frames, setFrames] = useState(0);
 
@@ -37,10 +78,93 @@ function Dashboard() {
 
 
     // ==========================================
-    // PEOPLE TRACKING STATE
+    // HOUSE / PROPERTY STATE
+    // One GET /frames poll feeds the current property, the recent houses
+    // list and the house counts.
     // ==========================================
 
-    const [people, setPeople] = useState([]);
+    const [houses, setHouses] = useState([]);
+
+    const currentProperty = houses[0] ?? null;
+
+    const houseCounts = countHouses(houses);
+
+    const [propertyLoading, setPropertyLoading] = useState(true);
+
+    const [propertyError, setPropertyError] = useState(null);
+
+    // Bumped on every confirmed status change so a poll that started
+    // before it cannot overwrite the new status with stale data.
+    const propertyVersion = useRef(0);
+
+    // Set by the /frames polling effect; lets an update refetch at once.
+    const refreshHouses = useRef(null);
+
+
+    // ==========================================
+    // LIVE DETECTED HOUSES (from /demo/stats) + SELECTION
+    // ==========================================
+
+    const [liveDetections, setLiveDetections] = useState([]);
+
+    const [frameSize, setFrameSize] = useState(null);
+
+    // Selection is by house class: one live sighting per class, and the key
+    // survives detection refreshes (box coordinates change every frame).
+    const [selectedKey, setSelectedKey] = useState(null);
+
+    // Last known box of the selected house, kept while it is out of view.
+    const [selectedSnapshot, setSelectedSnapshot] = useState(null);
+
+    const [selectionUpdating, setSelectionUpdating] = useState(false);
+
+    const [selectionError, setSelectionError] = useState(null);
+
+    // detection_id -> status confirmed by the backend in this session. Lets a
+    // box change immediately even before /frames has been refetched.
+    const [confirmedStatus, setConfirmedStatus] = useState({});
+
+    const housesByDetection = {};
+    for (const house of houses) {
+        if (house.detection_id != null) housesByDetection[house.detection_id] = house;
+    }
+
+    // Persisted status of one live box; null while it has no record.
+    // Citizen and coordinate fields come only from that box's own /frames
+    // record (joined by detection_id); they stay null when the record has
+    // none or has not been fetched yet -- nothing is inferred.
+    const withStatus = (box) => {
+        if (!box) return null;
+        if (box.detection_id == null) {
+            return {
+                ...box,
+                segregation_status: null,
+                owner_name: null,
+                latitude: null,
+                longitude: null,
+            };
+        }
+        const record = housesByDetection[box.detection_id];
+        return {
+            ...box,
+            property_label: box.property_label ?? record?.property_label ?? null,
+            owner_name: record?.owner_name ?? null,
+            latitude: record?.latitude ?? null,
+            longitude: record?.longitude ?? null,
+            segregation_status: displayStatus(
+                confirmedStatus[box.detection_id] ??
+                record?.segregation_status
+            ),
+        };
+    };
+
+    const liveHouses = liveDetections.map(withStatus);
+
+    const selectedLive = selectedKey
+        ? liveHouses.find((box) => houseKey(box.class_name) === selectedKey)
+        : null;
+
+    const selectedHouse = selectedLive ?? withStatus(selectedSnapshot);
 
 
     // ==========================================
@@ -56,22 +180,29 @@ function Dashboard() {
 
             try {
 
-                const response = await fetch(
-                    `${API_BASE}/stats`
+                const data = await getJSON(DEMO.stats);
+
+
+                setFps(Number(data.fps) || 0);
+
+                setRecording(Boolean(data.running));
+
+                setFrames(data.frames ?? 0);
+
+                const boxes = Array.isArray(data.detections) ? data.detections : [];
+
+                setLiveDetections(boxes);
+
+                setFrameSize(data.frame_size ?? null);
+
+                // Keep the selected house's last known box current.
+                setSelectedSnapshot((prev) =>
+                    prev
+                        ? boxes.find(
+                            (box) => houseKey(box.class_name) === houseKey(prev.class_name)
+                        ) ?? prev
+                        : prev
                 );
-
-                const data = await response.json();
-
-
-                setFps(data.fps);
-
-                setResolution(data.resolution);
-
-                setRecording(data.recording);
-
-                setDuration(data.duration);
-
-                setFrames(data.frames);
 
             }
 
@@ -103,56 +234,135 @@ function Dashboard() {
 
 
     // ==========================================
-    // FETCH TRACKED PEOPLE
+    // FETCH HOUSES
+    // GET /frames is newest-first; the first record is the current property.
     // ==========================================
 
     useEffect(() => {
 
-        if (!streaming) return;
+        let cancelled = false;
 
+        const fetchCurrentProperty = async () => {
 
-        const fetchPeople = async () => {
+            const version = propertyVersion.current;
 
             try {
 
-                const response = await fetch(
-                    `${API_BASE}/people`
-                );
+                const data = await getJSON("/frames");
 
-                const data = await response.json();
+                if (cancelled || version !== propertyVersion.current) return;
 
+                setHouses(Array.isArray(data) ? data : []);
 
-                setPeople(
-                    data.people || []
-                );
+                setPropertyError(null);
 
             }
 
             catch (err) {
 
-                console.error(
-                    "PEOPLE ERROR:",
-                    err
-                );
+                if (!cancelled) setPropertyError(err.message);
+
+            }
+
+            finally {
+
+                if (!cancelled) setPropertyLoading(false);
 
             }
 
         };
 
 
-        fetchPeople();
+        fetchCurrentProperty();
+
+        refreshHouses.current = fetchCurrentProperty;
 
 
         const interval = setInterval(
-            fetchPeople,
-            500
+            fetchCurrentProperty,
+            PROPERTY_POLL_MS
         );
 
 
-        return () =>
+        return () => {
+            cancelled = true;
+            refreshHouses.current = null;
             clearInterval(interval);
+        };
 
-    }, [streaming]);
+    }, []);
+
+
+    // ==========================================
+    // SELECTED HOUSE -> NOT SEGREGATED
+    // Exactly one detection, by detection_id; property_id is never changed.
+    // ==========================================
+
+    const handleSelectHouse = (box) => {
+        setSelectedKey(houseKey(box.class_name));
+        setSelectedSnapshot(box);
+        setSelectionError(null);
+    };
+
+    const handleClearSelection = () => {
+        setSelectedKey(null);
+        setSelectedSnapshot(null);
+        setSelectionError(null);
+    };
+
+    const handleMarkSelectedNotSegregated = async () => {
+
+        const target = selectedHouse;
+
+        if (
+            !target ||
+            target.detection_id == null ||
+            target.property_id == null ||
+            selectionUpdating
+        ) return;
+
+        setSelectionUpdating(true);
+
+        setSelectionError(null);
+
+        try {
+
+            const confirmed = await markNotSegregated({
+                detection_id: target.detection_id,
+            });
+
+            propertyVersion.current += 1;
+
+            setConfirmedStatus((prev) => ({
+                ...prev,
+                [confirmed.detection_id]: confirmed.status,
+            }));
+
+            setHouses((prev) =>
+                prev.map((house) =>
+                    house.detection_id === confirmed.detection_id
+                        ? { ...house, segregation_status: confirmed.status }
+                        : house
+                )
+            );
+
+            refreshHouses.current?.();
+
+        }
+
+        catch (err) {
+
+            setSelectionError(err.message);
+
+        }
+
+        finally {
+
+            setSelectionUpdating(false);
+
+        }
+
+    };
 
 
     // ==========================================
@@ -164,7 +374,7 @@ function Dashboard() {
         try {
 
             const response = await fetch(
-                `${API_BASE}/connect`,
+                `${API_BASE}${DEMO.connect}`,
                 {
                     method: "POST"
                 }
@@ -180,10 +390,13 @@ function Dashboard() {
             }
 
 
-            setCameraConnected(true);
+            const data = await response.json().catch(() => ({}));
+            const connected = Boolean(data.camera);
+
+            setCameraConnected(connected);
 
             setPreviewMessage(
-                "Camera Connected"
+                connected ? "Camera Connected" : (data.detail || "Camera not connected")
             );
 
         }
@@ -213,7 +426,7 @@ function Dashboard() {
         try {
 
             const response = await fetch(
-                `${API_BASE}/start`,
+                `${API_BASE}${DEMO.start}`,
                 {
                     method: "POST"
                 }
@@ -228,6 +441,8 @@ function Dashboard() {
 
             }
 
+
+            setStreamSession((n) => n + 1);
 
             setRecording(true);
 
@@ -261,7 +476,7 @@ function Dashboard() {
         try {
 
             const response = await fetch(
-                `${API_BASE}/stop`,
+                `${API_BASE}${DEMO.stop}`,
                 {
                     method: "POST"
                 }
@@ -284,7 +499,13 @@ function Dashboard() {
 
             setStreaming(false);
 
-            setPeople([]);
+            setFps(0);
+
+            setLiveDetections([]);
+
+            setFrameSize(null);
+
+            handleClearSelection();
 
             setPreviewMessage(
                 "Camera Stopped"
@@ -356,12 +577,10 @@ function Dashboard() {
 
 
                     {/* =================================
-                        LEFT — TRACKED PEOPLE
-                        Authorised pickers are highlighted; unidentified
-                        people stay visible on purpose.
+                        LEFT — RECENT HOUSES (from GET /frames)
                     ================================= */}
 
-                    <TrackedPeople people={people} />
+                    <RecentHouses houses={houses} error={propertyError} />
 
 
                     {/* =================================
@@ -383,7 +602,16 @@ function Dashboard() {
                             recording={
                                 recording
                             }
-                        />
+                            feedPath={DEMO.videoFeed}
+                            session={streamSession}
+                        >
+                            <DetectionOverlay
+                                detections={liveHouses}
+                                frameSize={frameSize}
+                                selectedKey={selectedKey}
+                                onSelect={handleSelectHouse}
+                            />
+                        </CameraPreview>
 
                     </div>
 
@@ -392,7 +620,37 @@ function Dashboard() {
                         RIGHT — SUBSYSTEM DIAGNOSTICS
                     ================================= */}
 
-                    <div style={{ width: "100%", minWidth: 0 }}>
+                    <div
+                        style={{
+                            width: "100%",
+                            minWidth: 0,
+                            minHeight: 0,
+                            overflowY: "auto"
+                        }}
+                    >
+
+                        <LiveHousesList
+                            houses={liveHouses}
+                            selectedKey={selectedKey}
+                            onSelect={handleSelectHouse}
+                        />
+
+                        <SelectedHouseCard
+                            house={selectedHouse}
+                            inView={Boolean(selectedLive)}
+                            updating={selectionUpdating}
+                            error={selectionError}
+                            onMarkNotSegregated={handleMarkSelectedNotSegregated}
+                            onClear={handleClearSelection}
+                        />
+
+                        {/* Read-only: the latest recorded house, not the
+                            selected one. Reporting is on SelectedHouseCard. */}
+                        <PropertyCard
+                            property={currentProperty}
+                            loading={propertyLoading}
+                            error={propertyError}
+                        />
 
                         <SystemStatus />
 
@@ -411,10 +669,11 @@ function Dashboard() {
 
             <StatusCards
                 fps={fps}
-                resolution={resolution}
                 recording={recording}
-                duration={duration}
                 frames={frames}
+                totalHouses={houseCounts.total}
+                segregated={houseCounts.segregated}
+                notSegregated={houseCounts.notSegregated}
             />
 
 

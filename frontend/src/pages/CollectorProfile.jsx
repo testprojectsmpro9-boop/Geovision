@@ -1,7 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { API_BASE } from "../api";
+import {
+    ESP32_BASE_URL,
+    ESP32_POLL_INTERVAL_MS,
+    readLatestUid,
+    startScan,
+    stopScan,
+} from "../esp32";
 
 const collectionHistory = {
     GC001: [
@@ -37,9 +44,33 @@ function CollectorProfile() {
     const [savingRfid, setSavingRfid] = useState(false);
     const [pageError, setPageError] = useState("");
 
-    const loadCollector = async () => {
+    // ------------------------------------------------------------------
+    // Card enrolment by scan.
+    //
+    // This is deliberately separate from the runtime tap path in
+    // components/RFIDScanner.jsx. That one asks "who is holding this card and
+    // which tracked person are they?"; this one asks "which card should this
+    // named collector carry from now on?". A tap outside this modal must never
+    // reassign anything, so the poller only exists while the modal is open and
+    // scanPhase is "waiting", and it is torn down on every exit path.
+    // ------------------------------------------------------------------
+    const [scanPhase, setScanPhase] = useState("idle");
+    const [scannedUid, setScannedUid] = useState("");
+
+    const scanTimerRef = useRef(null);
+    const scanAbortRef = useRef(null);
+    const readerArmedRef = useRef(false);
+    // Latched the instant a non-empty UID is seen, before any await. The board
+    // keeps returning the same UID until it is re-armed, so without this the
+    // next poll tick would start a second assignment for the same card.
+    const uidClaimedRef = useRef(false);
+
+    const loadCollector = async (options = {}) => {
+        const silent = options.silent === true;
         try {
-            setLoading(true);
+            if (!silent) {
+                setLoading(true);
+            }
             setPageError("");
 
             const [collectorResponse, rfidResponse] = await Promise.all([
@@ -68,18 +99,245 @@ function CollectorProfile() {
             setRfids(rfidData);
         } catch (error) {
             console.error("Failed to load collector:", error);
-            setPageError(
-                error.message ||
-                    "Could not connect to the GeoVision backend."
-            );
+            // A silent refresh runs behind an open modal. Blanking the page
+            // with an error there would destroy the success state the user is
+            // still reading, so the refresh failure is logged and the modal's
+            // own optimistic update stands.
+            if (!silent) {
+                setPageError(
+                    error.message ||
+                        "Could not connect to the GeoVision backend."
+                );
+            }
         } finally {
-            setLoading(false);
+            if (!silent) {
+                setLoading(false);
+            }
         }
     };
 
     useEffect(() => {
         loadCollector();
     }, [id]);
+
+    // ------------------------------------------------------------------
+    // Scan lifecycle
+    // ------------------------------------------------------------------
+
+    /** Clear the poller and abort any request still in flight. Synchronous. */
+    const stopPolling = useCallback(() => {
+        if (scanTimerRef.current) {
+            clearInterval(scanTimerRef.current);
+            scanTimerRef.current = null;
+        }
+        if (scanAbortRef.current) {
+            scanAbortRef.current.abort();
+            scanAbortRef.current = null;
+        }
+    }, []);
+
+    /**
+     * Full teardown: stop polling, and disarm the board if we armed it.
+     * Safe to call twice, and safe to call when nothing was ever started.
+     */
+    const teardownScan = useCallback(async () => {
+        stopPolling();
+        uidClaimedRef.current = false;
+        if (readerArmedRef.current) {
+            readerArmedRef.current = false;
+            await stopScan();
+        }
+    }, [stopPolling]);
+
+    // Unmounting mid-scan (browser back, route change) must not leave the
+    // reader armed or an interval running.
+    useEffect(() => {
+        return () => {
+            stopPolling();
+            if (readerArmedRef.current) {
+                readerArmedRef.current = false;
+                stopScan();
+            }
+        };
+    }, [stopPolling]);
+
+    const closeRfidModal = useCallback(() => {
+        teardownScan();
+        setShowRfidModal(false);
+        setScanPhase("idle");
+        setScannedUid("");
+        setRfidError("");
+        setSelectedRfid("");
+        setRfidInput("");
+    }, [teardownScan]);
+
+    /**
+     * Assign the card the reader just read to the collector this modal is for.
+     *
+     * ``register_if_unknown=true`` is passed only here: a UID coming off a
+     * physical card cannot be expected to already exist as a row, whereas the
+     * manual-entry path below deliberately keeps the original 404 so a typo
+     * cannot create a card.
+     */
+    const assignScannedUid = useCallback(
+        async (uid) => {
+            setScanPhase("assigning");
+            setSavingRfid(true);
+            setRfidError("");
+
+            try {
+                const params = new URLSearchParams({
+                    collector_id: collector.id,
+                    rfid_id: uid,
+                    register_if_unknown: "true",
+                });
+
+                const response = await fetch(
+                    `${API_BASE}/rfids/assign?${params.toString()}`,
+                    { method: "POST" }
+                );
+
+                const data = await response.json().catch(() => ({}));
+
+                if (!response.ok) {
+                    // 409 from the backend means the card belongs to someone
+                    // else. Surfaced as-is -- nothing is overwritten.
+                    throw new Error(
+                        data.detail || `Failed to assign RFID (${response.status})`
+                    );
+                }
+
+                setAssignedRfid(data.rfid_id);
+                setCollector((current) => ({
+                    ...current,
+                    rfid: data.rfid_id,
+                    waste_state: data.waste_state,
+                }));
+                setScanPhase("success");
+
+                // Pull the authoritative rows back without flipping the page
+                // into its loading state under the open modal.
+                await loadCollector({ silent: true });
+            } catch (error) {
+                console.error("RFID assignment failed:", error);
+                setRfidError(error.message || "Failed to assign RFID.");
+                setScanPhase("error");
+            } finally {
+                setSavingRfid(false);
+            }
+        },
+        [collector, id]
+    );
+
+    /** One poll tick. Only ever installed while the modal is open. */
+    const pollForUid = useCallback(async () => {
+        if (uidClaimedRef.current) {
+            return;
+        }
+
+        let uid = "";
+        try {
+            const controller = new AbortController();
+            scanAbortRef.current = controller;
+            uid = await readLatestUid(controller.signal);
+        } catch (error) {
+            if (error.name === "AbortError") {
+                return;
+            }
+            stopPolling();
+            readerArmedRef.current = false;
+            stopScan();
+            setRfidError(
+                `Lost the reader at ${ESP32_BASE_URL} — ${error.message || "unreachable"}`
+            );
+            setScanPhase("error");
+            return;
+        }
+
+        if (!uid || uidClaimedRef.current) {
+            return;
+        }
+
+        // Latch first, then stop everything, then assign. The board repeats
+        // the same UID until re-armed, so this ordering is what makes a
+        // duplicate response harmless.
+        uidClaimedRef.current = true;
+        stopPolling();
+        readerArmedRef.current = false;
+        stopScan();
+
+        setScannedUid(uid);
+        setScanPhase("detected");
+        await assignScannedUid(uid);
+    }, [assignScannedUid, stopPolling]);
+
+    // The poller is an effect, not a loose setInterval, so React owns its
+    // lifetime: it exists only while the modal is open AND waiting, and any
+    // change to either condition tears it down.
+    useEffect(() => {
+        if (!showRfidModal || scanPhase !== "waiting") {
+            return undefined;
+        }
+        const timer = setInterval(pollForUid, ESP32_POLL_INTERVAL_MS);
+        scanTimerRef.current = timer;
+        return () => {
+            clearInterval(timer);
+            if (scanTimerRef.current === timer) {
+                scanTimerRef.current = null;
+            }
+        };
+    }, [showRfidModal, scanPhase, pollForUid]);
+
+    const beginScan = useCallback(async () => {
+        setRfidError("");
+        setScannedUid("");
+        uidClaimedRef.current = false;
+        setScanPhase("arming");
+
+        try {
+            await startScan();
+            readerArmedRef.current = true;
+        } catch (error) {
+            readerArmedRef.current = false;
+            setRfidError(
+                `Could not reach the reader at ${ESP32_BASE_URL}. ` +
+                    "Check VITE_ESP32_BASE_URL in frontend/.env.local. " +
+                    (error.message || "")
+            );
+            setScanPhase("error");
+            return;
+        }
+
+        setScanPhase("waiting");
+    }, []);
+
+    const cancelScan = useCallback(async () => {
+        await teardownScan();
+        setScanPhase("idle");
+        setScannedUid("");
+    }, [teardownScan]);
+
+    /**
+     * True whenever the manual half of the modal must not be touched: an
+     * assignment is in flight, or the reader is armed and a card could land
+     * at any moment.
+     */
+    const scanBusy =
+        savingRfid ||
+        scanPhase === "arming" ||
+        scanPhase === "waiting" ||
+        scanPhase === "detected" ||
+        scanPhase === "assigning";
+
+    // Let the success state be read, then get out of the way. "Done" does the
+    // same thing immediately.
+    useEffect(() => {
+        if (!showRfidModal || scanPhase !== "success") {
+            return undefined;
+        }
+        const timer = setTimeout(closeRfidModal, 1800);
+        return () => clearTimeout(timer);
+    }, [showRfidModal, scanPhase, closeRfidModal]);
 
     if (loading) {
         return (
@@ -327,6 +585,9 @@ function CollectorProfile() {
                             setRfidError("");
                             setSelectedRfid("");
                             setRfidInput("");
+                            setScanPhase("idle");
+                            setScannedUid("");
+                            uidClaimedRef.current = false;
                             setShowRfidModal(true);
                         }}
                         style={{
@@ -516,7 +777,7 @@ function CollectorProfile() {
 
             {showRfidModal && (
                 <div
-                    onClick={() => setShowRfidModal(false)}
+                    onClick={closeRfidModal}
                     style={{
                         position: "fixed",
                         inset: 0,
@@ -567,7 +828,7 @@ function CollectorProfile() {
 
                             <button
                                 type="button"
-                                onClick={() => setShowRfidModal(false)}
+                                onClick={closeRfidModal}
                                 style={{
                                     border: "none",
                                     background: "#f3f4f6",
@@ -612,6 +873,272 @@ function CollectorProfile() {
                             </div>
                         </div>
 
+                        {/* ---- Scan the card, do not type it ------------- */}
+                        <div
+                            style={{
+                                marginTop: "18px",
+                                padding: "16px",
+                                borderRadius: "10px",
+                                border:
+                                    scanPhase === "success"
+                                        ? "1px solid #a7f3d0"
+                                        : scanPhase === "waiting"
+                                        ? "1px solid #bfdbfe"
+                                        : "1px solid #e5e7eb",
+                                background:
+                                    scanPhase === "success"
+                                        ? "#ecfdf5"
+                                        : scanPhase === "waiting"
+                                        ? "#eff6ff"
+                                        : "#f8fafc",
+                            }}
+                        >
+                            <div
+                                style={{
+                                    fontSize: "12px",
+                                    fontWeight: 700,
+                                    color: "#6b7280",
+                                    letterSpacing: "0.4px",
+                                }}
+                            >
+                                SCAN CARD
+                            </div>
+
+                            {scanPhase === "idle" && (
+                                <>
+                                    <div
+                                        style={{
+                                            margin: "8px 0 12px",
+                                            fontSize: "13px",
+                                            color: "#4b5563",
+                                        }}
+                                    >
+                                        Hold the card on the RC522 reader after
+                                        pressing the button. The UID is read and
+                                        assigned to {collector.name}{" "}
+                                        automatically.
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={beginScan}
+                                        disabled={savingRfid}
+                                        style={{
+                                            width: "100%",
+                                            padding: "12px",
+                                            borderRadius: "8px",
+                                            border: "none",
+                                            background: "#2563eb",
+                                            color: "#ffffff",
+                                            fontWeight: 700,
+                                            fontSize: "14px",
+                                            cursor: savingRfid
+                                                ? "not-allowed"
+                                                : "pointer",
+                                            opacity: savingRfid ? 0.7 : 1,
+                                        }}
+                                    >
+                                        Scan RFID Card
+                                    </button>
+                                </>
+                            )}
+
+                            {scanPhase === "arming" && (
+                                <div
+                                    style={{
+                                        marginTop: "8px",
+                                        fontSize: "14px",
+                                        color: "#1d4ed8",
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    Connecting to reader…
+                                </div>
+                            )}
+
+                            {scanPhase === "waiting" && (
+                                <>
+                                    <div
+                                        style={{
+                                            margin: "8px 0 12px",
+                                            fontSize: "15px",
+                                            color: "#1d4ed8",
+                                            fontWeight: 700,
+                                        }}
+                                    >
+                                        Waiting for RFID card…
+                                    </div>
+                                    <div
+                                        style={{
+                                            fontSize: "12px",
+                                            color: "#6b7280",
+                                            marginBottom: "12px",
+                                        }}
+                                    >
+                                        Reader: {ESP32_BASE_URL}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={cancelScan}
+                                        style={{
+                                            width: "100%",
+                                            padding: "11px",
+                                            borderRadius: "8px",
+                                            border: "1px solid #bfdbfe",
+                                            background: "#ffffff",
+                                            color: "#1d4ed8",
+                                            fontWeight: 700,
+                                            cursor: "pointer",
+                                        }}
+                                    >
+                                        Cancel scan
+                                    </button>
+                                </>
+                            )}
+
+                            {(scanPhase === "detected" ||
+                                scanPhase === "assigning") && (
+                                <>
+                                    <div
+                                        style={{
+                                            margin: "8px 0 4px",
+                                            fontSize: "12px",
+                                            color: "#6b7280",
+                                        }}
+                                    >
+                                        Card detected
+                                    </div>
+                                    <div
+                                        style={{
+                                            fontFamily:
+                                                "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                            fontSize: "18px",
+                                            fontWeight: 700,
+                                            color: "#111827",
+                                            wordBreak: "break-all",
+                                        }}
+                                    >
+                                        {scannedUid}
+                                    </div>
+                                    <div
+                                        style={{
+                                            marginTop: "8px",
+                                            fontSize: "13px",
+                                            color: "#4b5563",
+                                        }}
+                                    >
+                                        Assigning to {collector.name}…
+                                    </div>
+                                </>
+                            )}
+
+                            {scanPhase === "success" && (
+                                <>
+                                    <div
+                                        style={{
+                                            margin: "8px 0 4px",
+                                            fontSize: "15px",
+                                            fontWeight: 700,
+                                            color: "#065f46",
+                                        }}
+                                    >
+                                        ✓ RFID assigned
+                                    </div>
+                                    <div
+                                        style={{
+                                            fontFamily:
+                                                "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                            fontSize: "16px",
+                                            color: "#047857",
+                                            wordBreak: "break-all",
+                                        }}
+                                    >
+                                        {scannedUid} → {collector.name}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={closeRfidModal}
+                                        style={{
+                                            marginTop: "12px",
+                                            width: "100%",
+                                            padding: "11px",
+                                            borderRadius: "8px",
+                                            border: "none",
+                                            background: "#059669",
+                                            color: "#ffffff",
+                                            fontWeight: 700,
+                                            cursor: "pointer",
+                                        }}
+                                    >
+                                        Done
+                                    </button>
+                                </>
+                            )}
+
+                            {scanPhase === "error" && (
+                                <>
+                                    <div
+                                        style={{
+                                            margin: "8px 0 12px",
+                                            fontSize: "13px",
+                                            color: "#991b1b",
+                                            fontWeight: 600,
+                                        }}
+                                    >
+                                        {scannedUid
+                                            ? `Card ${scannedUid} was not assigned.`
+                                            : "Scan did not complete."}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={beginScan}
+                                        disabled={savingRfid}
+                                        style={{
+                                            width: "100%",
+                                            padding: "11px",
+                                            borderRadius: "8px",
+                                            border: "none",
+                                            background: "#2563eb",
+                                            color: "#ffffff",
+                                            fontWeight: 700,
+                                            cursor: savingRfid
+                                                ? "not-allowed"
+                                                : "pointer",
+                                            opacity: savingRfid ? 0.7 : 1,
+                                        }}
+                                    >
+                                        Retry scan
+                                    </button>
+                                </>
+                            )}
+                        </div>
+
+                        <div
+                            style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "10px",
+                                margin: "18px 0 0",
+                                color: "#9ca3af",
+                                fontSize: "12px",
+                            }}
+                        >
+                            <span
+                                style={{
+                                    flex: 1,
+                                    height: "1px",
+                                    background: "#e5e7eb",
+                                }}
+                            />
+                            OR ENTER MANUALLY
+                            <span
+                                style={{
+                                    flex: 1,
+                                    height: "1px",
+                                    background: "#e5e7eb",
+                                }}
+                            />
+                        </div>
+
                         <label
                             style={{
                                 display: "block",
@@ -625,12 +1152,13 @@ function CollectorProfile() {
 
                         <input
                             value={rfidInput}
+                            disabled={scanBusy}
                             onChange={(event) => {
                                 setRfidInput(event.target.value.toUpperCase());
                                 setSelectedRfid("");
                                 setRfidError("");
                             }}
-                            placeholder="Enter or scan RFID ID"
+                            placeholder="Enter RFID ID (RFID-00000)"
                             style={{
                                 width: "100%",
                                 padding: "12px",
@@ -671,6 +1199,7 @@ function CollectorProfile() {
                                     <button
                                         key={rfid.rfid_id}
                                         type="button"
+                                        disabled={scanBusy}
                                         onClick={() => {
                                             setSelectedRfid(rfid.rfid_id);
                                             setRfidInput(rfid.rfid_id);
@@ -765,7 +1294,7 @@ function CollectorProfile() {
                         >
                             <button
                                 type="button"
-                                onClick={() => setShowRfidModal(false)}
+                                onClick={closeRfidModal}
                                 style={{
                                     padding: "10px 15px",
                                     borderRadius: "8px",
@@ -781,7 +1310,7 @@ function CollectorProfile() {
 
                             <button
                                 type="button"
-                                disabled={savingRfid}
+                                disabled={scanBusy}
                                 onClick={async () => {
                                     const value = (
                                         selectedRfid || rfidInput
@@ -869,9 +1398,7 @@ function CollectorProfile() {
                                             })
                                         );
 
-                                        setShowRfidModal(false);
-                                        setSelectedRfid("");
-                                        setRfidInput("");
+                                        closeRfidModal();
                                     } catch (error) {
                                         console.error(
                                             "RFID assignment failed:",
@@ -892,10 +1419,10 @@ function CollectorProfile() {
                                     background: "#2563eb",
                                     color: "#ffffff",
                                     fontWeight: 700,
-                                    cursor: savingRfid
+                                    cursor: scanBusy
                                         ? "not-allowed"
                                         : "pointer",
-                                    opacity: savingRfid ? 0.7 : 1,
+                                    opacity: scanBusy ? 0.7 : 1,
                                 }}
                             >
                                 {savingRfid

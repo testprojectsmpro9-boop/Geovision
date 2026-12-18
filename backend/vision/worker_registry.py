@@ -79,11 +79,17 @@ class WorkerRegistry:
         confidence: float,
         event_timestamp: float,
         now: Optional[float] = None,
+        selection_rule: str = "",
     ) -> WorkerBinding:
-        """Bind a collector to a track for the current session.
+        """Bind a collector to a track for the current session, and lock it.
 
         A collector holds at most one track and a track belongs to at most one
         collector; re-binding either side releases the previous association.
+
+        The lock matters as much as the binding. Nothing re-runs the "who is
+        closest to the camera" question while a binding is live -- callers ask
+        :meth:`binding_for_collector` first and, finding one, treat the tap as
+        a non-segregation trigger rather than a fresh identification.
         """
 
         now = self._now(now)
@@ -108,6 +114,7 @@ class WorkerRegistry:
                 bound_at=now,
                 last_seen=now,
                 confidence=confidence,
+                selection_rule=selection_rule,
             )
             self._by_collector[collector_id] = binding
             return binding
@@ -186,6 +193,48 @@ class WorkerRegistry:
                     continue
                 return binding
         return None
+
+    def binding_for_collector(
+        self,
+        collector_id: Optional[str],
+        now: Optional[float] = None,
+    ) -> Optional[WorkerBinding]:
+        """The live binding held by a collector, or ``None``.
+
+        This is the question that decides what an RFID tap *means*. A live
+        binding makes the tap a non-segregation trigger; its absence makes the
+        tap an identification. Same expiry rules as
+        :meth:`binding_for_track`, so a collector whose track was lost beyond
+        the grace period is free to identify themselves again.
+        """
+
+        if not collector_id:
+            return None
+        now = self._now(now)
+        with self._lock:
+            binding = self._by_collector.get(collector_id)
+            if binding is None:
+                return None
+            if binding.session_id != self._session_id:
+                return None
+            if (now - binding.last_seen) > self.grace_s:
+                return None
+            if (now - binding.bound_at) > self.max_age_s:
+                return None
+            return binding
+
+    def active_track_ids(self, now: Optional[float] = None) -> List[int]:
+        """Every locked picker track. Collection logic follows only these."""
+
+        now = self._now(now)
+        with self._lock:
+            return [
+                binding.track_id
+                for binding in self._by_collector.values()
+                if binding.session_id == self._session_id
+                and (now - binding.last_seen) <= self.grace_s
+                and (now - binding.bound_at) <= self.max_age_s
+            ]
 
     def is_authorized(
         self,

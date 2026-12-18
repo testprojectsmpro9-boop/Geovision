@@ -6,8 +6,8 @@ import logging
 
 from fastapi import APIRouter, HTTPException
 
-from services import pipeline, worker_registry
-from stream import video_stream
+from services import episode_registry, pipeline, worker_registry, demo_pipeline
+from stream import video_stream, demo_video_stream
 from vision.camera import CameraUnavailable
 
 logger = logging.getLogger(__name__)
@@ -28,12 +28,18 @@ def connect():
 
 @router.post("/start")
 def start():
-    """Begin capture under a fresh identity session."""
+    """Begin capture under a fresh identity session.
+
+    Bindings, and with them the mirrored episodes, are dropped: BoT-SORT
+    renumbers on restart, so track 35 in the new run is a different human and
+    anything keyed on the old number is meaningless.
+    """
 
     try:
         session_id = pipeline.start()
     except CameraUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    episode_registry.clear()
     return {"recording": True, "session_id": session_id}
 
 
@@ -100,3 +106,80 @@ def video_feed():
 @router.get("/camera")
 def camera():
     return pipeline.describe_camera()
+# ---------------------------------------------------------------------------
+# Original GeoVision building/property demo
+# ---------------------------------------------------------------------------
+
+@router.post("/demo/connect")
+def demo_connect():
+    """Connect the camera for the original building detection demo."""
+
+    try:
+        camera = demo_pipeline.connect()
+    except CameraUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    return {
+        "camera": demo_pipeline.camera_connected,
+        "detail": camera,
+        "mode": "building_demo",
+    }
+
+
+@router.post("/demo/start")
+def demo_start():
+    """Start the original building/property detection pipeline."""
+
+    try:
+        session_id = demo_pipeline.start()
+    except CameraUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    return {
+        "recording": True,
+        "session_id": session_id,
+        "mode": "building_demo",
+    }
+
+
+@router.post("/demo/stop")
+def demo_stop():
+    demo_pipeline.stop()
+
+    return {
+        "recording": False,
+        "mode": "building_demo",
+    }
+
+
+@router.post("/demo/disconnect")
+def demo_disconnect():
+    demo_pipeline.disconnect()
+
+    return {
+        "camera": False,
+        "mode": "building_demo",
+    }
+
+
+@router.get("/demo/stats")
+def demo_stats():
+    return demo_pipeline.stats()
+
+
+@router.get("/demo/detections")
+def demo_detections():
+    return {
+        "detections": demo_pipeline.detections(),
+        "latest_detection": demo_pipeline.latest_detection(),
+    }
+
+
+@router.get("/demo/video_feed")
+def demo_video_feed():
+    return demo_video_stream.response()
+
+
+@router.get("/demo/camera")
+def demo_camera():
+    return demo_pipeline.describe_camera()

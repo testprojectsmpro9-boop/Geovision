@@ -1,6 +1,6 @@
 """The GeoVision -> WASTRAQ event vocabulary.
 
-Covers the envelope every event shares, the exact shape of each of the five
+Covers the envelope every event shares, the exact shape of each of the six
 event types, and the guard that keeps property associations out of all of
 them. Stdlib only: no FastAPI, no camera, no network.
 """
@@ -299,3 +299,73 @@ class NoPropertyAssociationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+from integration.events import find_property_fields  # noqa: E402
+
+
+class NonSegregationTriggerTests(unittest.TestCase):
+    """The trigger signals *that* waste was flagged, never *which house*."""
+
+    def build(self, **overrides):
+        from integration.events import non_segregation_trigger_event
+
+        kwargs = dict(
+            source_id="GEOVISION-RFID-01",
+            trigger_id="TRG-1",
+            episode_id="EP-HOUSE-2",
+            collector_id="PICKER-01",
+            rfid_uid="04A1B24C",
+            track_id=35,
+            status="NON_SEGREGATION",
+            timestamp=1756450000.0,
+            session_id="sess-1",
+            rfid_event_id="EVT-1",
+        )
+        kwargs.update(overrides)
+        return non_segregation_trigger_event(**kwargs)
+
+    def test_shape(self):
+        from integration.events import EVENT_NON_SEGREGATION_TRIGGER
+
+        event = self.build()
+        self.assertEqual(event["event_type"], EVENT_NON_SEGREGATION_TRIGGER)
+        self.assertEqual(event["trigger_id"], "TRG-1")
+        self.assertEqual(event["episode_id"], "EP-HOUSE-2")
+        self.assertEqual(event["track_id"], 35)
+        self.assertFalse(event["duplicate"])
+        self.assertTrue(event["timestamp"].endswith("Z"))
+
+    def test_it_cannot_assert_a_segregation_status_or_a_property(self):
+        # segregation_status is a PROPERTY_FIELD precisely so this builder
+        # cannot set one. WASTRAQ owns the verdict; this is only the signal.
+        event = self.build()
+        self.assertNotIn("segregation_status", event)
+        self.assertNotIn("property_id", event)
+        self.assertEqual(find_property_fields(event), [])
+
+    def test_a_planted_property_field_never_reaches_the_wire(self):
+        event = self.build(episode_id="EP-1")
+        event_with_leak = dict(event)
+        event_with_leak["property_id"] = "PROP-004"
+        from integration.events import reject_property_fields
+
+        self.assertEqual(find_property_fields(reject_property_fields(event_with_leak)), [])
+
+    def test_unresolved_outcomes_still_build(self):
+        event = self.build(
+            status="NO_ACTIVE_EPISODE",
+            episode_id=None,
+            reason="No open collection episode for that track.",
+        )
+        self.assertEqual(event["trigger_status"], "NO_ACTIVE_EPISODE")
+        self.assertIsNone(event["episode_id"])
+        self.assertIn("No open collection episode", event["reason"])
+
+    def test_duplicate_carries_the_same_trigger_id(self):
+        first = self.build()
+        repeat = self.build(status="DUPLICATE_TRIGGER", duplicate=True)
+        self.assertEqual(first["trigger_id"], repeat["trigger_id"])
+        self.assertTrue(repeat["duplicate"])
+        # The envelope id still differs: two deliveries, one trigger.
+        self.assertNotEqual(first["event_id"], repeat["event_id"])

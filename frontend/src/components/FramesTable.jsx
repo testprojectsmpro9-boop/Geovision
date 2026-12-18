@@ -1,17 +1,48 @@
 import { DataGrid } from "@mui/x-data-grid";
-import { Chip } from "@mui/material";
+import { Alert, Button, Chip, Typography } from "@mui/material";
 import { useState } from "react";
 import ImageViewer from "./ImageViewer";
-import { API_BASE } from "../api";
+import {
+    NOT_SEGREGATED,
+    SEGREGATED,
+    displayStatus,
+    frameImageUrl,
+    markNotSegregated as postNotSegregated,
+} from "../api";
 
-function FramesTable({ frames }) {
-    const [selectedFrame, setSelectedFrame] = useState(null);
+const orNotAvailable = (value) => value ?? "Not Available";
+
+function FramesTable({ frames, onStatusChange }) {
+    const [selectedFrameId, setSelectedFrameId] = useState(null);
     const [viewerOpen, setViewerOpen] = useState(false);
+    const [updatingIds, setUpdatingIds] = useState(() => new Set());
+    const [actionError, setActionError] = useState(null);
+
+    const markNotSegregated = async (row) => {
+        if (row.property_id == null || updatingIds.has(row.frame_id)) return;
+
+        setActionError(null);
+        setUpdatingIds((prev) => new Set(prev).add(row.frame_id));
+
+        try {
+            const { status } = await postNotSegregated(row);
+            onStatusChange?.(row.frame_id, status);
+        } catch (err) {
+            setActionError(`Frame ${row.frame_id}: ${err.message}`);
+        } finally {
+            setUpdatingIds((prev) => {
+                const next = new Set(prev);
+                next.delete(row.frame_id);
+                return next;
+            });
+        }
+    };
+
     const columns = [
         {
             field: "frame_id",
             headerName: "ID",
-            width: 90,
+            width: 70,
         },
         {
     field: "preview",
@@ -20,7 +51,8 @@ function FramesTable({ frames }) {
     sortable: false,
     renderCell: (params) => {
 
-        const url = `${API_BASE}/${params.row.image_path.replace(/\\/g, "/")}`;
+        const url = frameImageUrl(params.row);
+        if (!url) return null;
 
         return (
             <div
@@ -46,11 +78,7 @@ function FramesTable({ frames }) {
                         cursor: "pointer",
                     }}
                     onClick={() => {
-                        setSelectedFrame({
-                            image: url,
-                            data: params.row,
-                        });
-
+                        setSelectedFrameId(params.row.frame_id);
                         setViewerOpen(true);
                     }}
                 />
@@ -60,51 +88,122 @@ function FramesTable({ frames }) {
 },
 
         {
-        field: "image_name",
-        headerName: "Filename",
-        flex: 1,
+            field: "property_label",
+            headerName: "Property / House",
+            minWidth: 140,
+            flex: 1,
+            valueFormatter: (value) => value ?? "Unmatched",
         },
-
+        {
+            field: "owner_name",
+            headerName: "Owner Name",
+            minWidth: 140,
+            flex: 1,
+            valueFormatter: orNotAvailable,
+        },
+        {
+            field: "phone_number",
+            headerName: "Phone",
+            width: 130,
+            valueFormatter: orNotAvailable,
+        },
+        {
+            field: "email",
+            headerName: "Email",
+            minWidth: 170,
+            flex: 1,
+            valueFormatter: orNotAvailable,
+        },
         {
             field: "capture_time",
             headerName: "Capture Time",
-            flex: 1.5,
+            minWidth: 170,
+            flex: 1,
         },
         {
             field: "latitude",
             headerName: "Latitude",
-            width: 130,
+            width: 110,
         },
         {
             field: "longitude",
             headerName: "Longitude",
-            width: 130,
-        },
-        {
-            field: "altitude",
-            headerName: "Altitude",
             width: 110,
         },
         {
     field: "segregation_status",
-    headerName: "Segregation Status",
-    width: 180,
+    headerName: "Status",
+    width: 150,
     renderCell: (params) => (
         <Chip
-            label={params.value || "Segregated"}
+            label={displayStatus(params.value)}
             color={
-                params.value === "Not Segregated"
+                params.value === NOT_SEGREGATED
                     ? "error"
-                    : "success"
+                    : params.value === SEGREGATED
+                        ? "success"
+                        : "default"
             }
             size="small"
         />
     ),
 },
+        {
+            field: "action",
+            headerName: "Action",
+            width: 160,
+            sortable: false,
+            filterable: false,
+            renderCell: (params) => {
+                const row = params.row;
+
+                if (row.property_id == null) {
+                    return (
+                        <Typography variant="caption" color="text.secondary">
+                            No property
+                        </Typography>
+                    );
+                }
+
+                if (row.segregation_status === NOT_SEGREGATED) {
+                    return null;
+                }
+
+                const updating = updatingIds.has(row.frame_id);
+
+                return (
+                    <Button
+                        variant="outlined"
+                        color="error"
+                        size="small"
+                        disabled={updating}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            markNotSegregated(row);
+                        }}
+                    >
+                        {updating ? "Updating..." : NOT_SEGREGATED}
+                    </Button>
+                );
+            },
+        },
     ];
+
+    const selectedRow =
+        frames.find((frame) => frame.frame_id === selectedFrameId) || null;
 
     return (
     <>
+        {actionError && (
+            <Alert
+                severity="error"
+                sx={{ mb: 2 }}
+                onClose={() => setActionError(null)}
+            >
+                Could not mark as Not Segregated. {actionError}
+            </Alert>
+        )}
+
         <div style={{ height: 700, width: "100%" }}>
             <DataGrid
                 rows={frames}
@@ -124,7 +223,12 @@ function FramesTable({ frames }) {
 
         <ImageViewer
     open={viewerOpen}
-    frame={selectedFrame}
+    frame={
+        selectedRow && {
+            image: frameImageUrl(selectedRow),
+            data: selectedRow,
+        }
+    }
     onClose={() => setViewerOpen(false)}
 />
     </>

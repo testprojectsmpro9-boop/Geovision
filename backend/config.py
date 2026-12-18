@@ -225,8 +225,46 @@ RFID_MATCH_WINDOW_S: float = env_float("GEOVISION_RFID_MATCH_WINDOW_S", 2.0)
 RFID_MIN_OVERLAP: float = env_float("GEOVISION_RFID_MIN_OVERLAP", 0.15)
 
 #: The best candidate must beat the runner-up by at least this much overlap,
-#: otherwise the tap is reported AMBIGUOUS and nothing is bound.
+#: otherwise the tap is reported AMBIGUOUS and nothing is bound. Used by the
+#: zone fallback rule, i.e. when no depth is available at all.
 RFID_AMBIGUITY_MARGIN: float = env_float("GEOVISION_RFID_AMBIGUITY_MARGIN", 0.20)
+
+#: The person who tapped is the person closest to the camera. They must be at
+#: least this many metres nearer than the next person before that is asserted;
+#: two people shoulder to shoulder at the reader stay AMBIGUOUS. Widen it if
+#: the demo lane is crowded, narrow it if depth is clean and people queue.
+RFID_DEPTH_MARGIN_M: float = env_float("GEOVISION_RFID_DEPTH_MARGIN_M", 0.5)
+
+#: An RC522 keeps returning the same UID while the card is held on it, and the
+#: bridge polls faster than a human lifts a card. Within this many seconds of a
+#: binding being made, another read of the *same* card by the *same* collector
+#: is the same tap arriving twice: it returns the binding that already exists
+#: and changes nothing. Beyond it, a tap from a bound collector carries its
+#: normal second meaning. Keep it comfortably under the time it takes to walk
+#: to a bin and decide the waste is not segregated.
+RFID_BIND_ECHO_S: float = env_float("GEOVISION_RFID_BIND_ECHO_S", 2.0)
+
+
+# --------------------------------------------------------------------------
+# Collection episodes (mirrored from WASTRAQ)
+# --------------------------------------------------------------------------
+#
+# GeoVision does not decide which property is being serviced and does not
+# open episodes of its own. WASTRAQ pushes an open episode to
+# POST /episodes/active and closes it again; this service only needs to know
+# *that* a bound track has a collection in progress, so a second RFID tap has
+# a subject. No property id is accepted or stored.
+
+#: How long a pushed episode stays live without an update. If WASTRAQ stops
+#: talking mid-lane the mirror must go quiet rather than sit here waiting to
+#: absorb a tap an hour later and flag the wrong house.
+EPISODE_MAX_AGE_S: float = env_float("GEOVISION_EPISODE_MAX_AGE_S", 180.0)
+
+#: A card held a moment too long, a bouncing reader or a retried POST must
+#: raise one trigger, not several.
+NON_SEGREGATION_DEBOUNCE_S: float = env_float(
+    "GEOVISION_NON_SEGREGATION_DEBOUNCE_S", 10.0
+)
 
 
 # --------------------------------------------------------------------------
@@ -279,8 +317,8 @@ MOCK_LOCATION_ACCURACY_M: float = env_float("GEOVISION_MOCK_ACCURACY_M", 10.0)
 
 DB_HOST: str = env_str("GEOVISION_DB_HOST", "localhost")
 DB_PORT: int = env_int("GEOVISION_DB_PORT", 5432)
-DB_NAME: str = env_str("GEOVISION_DB_NAME", "geovision")
-DB_USER: str = env_str("GEOVISION_DB_USER", "geovision_user")
+DB_NAME: str = env_str("GEOVISION_DB_NAME", "house_detection")
+DB_USER: str = env_str("GEOVISION_DB_USER", "postgres")
 
 #: No default. An unset password fails loudly at first use rather than
 #: silently shipping a credential in source control.
@@ -377,6 +415,34 @@ EVIDENCE_JPEG_QUALITY: int = env_int("GEOVISION_EVIDENCE_JPEG_QUALITY", 70)
 #: Save a clip automatically when an RFID tap resolves to a track.
 EVIDENCE_AUTO_ON_RFID: bool = env_bool("GEOVISION_EVIDENCE_AUTO_ON_RFID", True)
 
+#: Serve finished clips read-only over HTTP from EVIDENCE_DIR, at
+#: ``GET /evidence/clips/{clip_id}/file``. This is how WASTRAQ turns an
+#: EVIDENCE_READY reference into playable bytes. Off means the reference is
+#: announced but nothing can be fetched -- the STEP 4A Mac then records the
+#: clip with no media rather than failing.
+EVIDENCE_SERVE_ENABLED: bool = env_bool("GEOVISION_EVIDENCE_SERVE_ENABLED", True)
+
+#: How WASTRAQ reaches *this* machine, e.g. http://192.168.1.42:8000. Used
+#: only to make the announced ``file_url`` absolute. Left empty the event
+#: carries the relative endpoint instead and WASTRAQ resolves it against the
+#: GeoVision base URL it already holds -- which is better than this node
+#: guessing at a hostname it cannot verify. Never a credential.
+EVIDENCE_PUBLIC_BASE_URL: str = env_str("GEOVISION_PUBLIC_BASE_URL", "").rstrip("/")
+
+#: Cap on hashing work done at announce time. A clip larger than this is
+#: announced with ``sha256: null`` rather than delaying the event; WASTRAQ
+#: treats a null digest as "not offered", never as a mismatch.
+EVIDENCE_HASH_MAX_BYTES: int = env_int(
+    "GEOVISION_EVIDENCE_HASH_MAX_BYTES", 256 * 1024 * 1024
+)
+
+#: Save a clip automatically when a bound collector flags non-segregation.
+#: This is the clip the dashboard shows next to a NON_SEGREGATED property, so
+#: it defaults on and should stay on for the demo.
+EVIDENCE_AUTO_ON_NON_SEGREGATION: bool = env_bool(
+    "GEOVISION_EVIDENCE_AUTO_ON_NON_SEGREGATION", True
+)
+
 
 # --------------------------------------------------------------------------
 # Captured frames (legacy static mount)
@@ -385,6 +451,33 @@ EVIDENCE_AUTO_ON_RFID: bool = env_bool("GEOVISION_EVIDENCE_AUTO_ON_RFID", True)
 CAPTURED_FRAMES_DIR: Path = Path(
     env_str("GEOVISION_CAPTURED_FRAMES_DIR", str(BASE_DIR / "captured_frames"))
 )
+
+
+# --------------------------------------------------------------------------
+# Demo house detection -> /frames persistence
+# --------------------------------------------------------------------------
+#
+# The demo building pipeline detects every frame; only meaningful property
+# detections become camera_frames + detections rows (see demo_persistence).
+
+DEMO_PERSIST_ENABLED: bool = env_bool("GEOVISION_DEMO_PERSIST_ENABLED", True)
+
+#: Detections below this confidence are never persisted.
+DEMO_PERSIST_MIN_CONFIDENCE: float = env_float(
+    "GEOVISION_DEMO_PERSIST_MIN_CONFIDENCE", 0.40
+)
+
+#: Same class on this many processed frames in a row before it is persisted.
+DEMO_PERSIST_MIN_CONSECUTIVE: int = env_int(
+    "GEOVISION_DEMO_PERSIST_MIN_CONSECUTIVE", 2
+)
+
+#: A class is persisted again only after going unseen for this many seconds.
+DEMO_PERSIST_DEBOUNCE_S: float = env_float("GEOVISION_DEMO_PERSIST_DEBOUNCE_S", 10.0)
+
+#: Persist the generic "Building" class when nothing more specific is
+#: detected. Off: a generic building names no property.
+DEMO_PERSIST_BUILDING: bool = env_bool("GEOVISION_DEMO_PERSIST_BUILDING", False)
 
 
 def ensure_runtime_dirs() -> None:

@@ -1,83 +1,123 @@
-import { Card, CardContent, Typography, Divider } from "@mui/material";
+import {
+    Alert,
+    Card,
+    CardContent,
+    Chip,
+    Divider,
+    Typography,
+} from "@mui/material";
+import { NOT_SEGREGATED, SEGREGATED, displayStatus } from "../api";
 
-function PropertyCard({ property }) {
+function Field({ label, value }) {
+    return (
+        <Typography variant="body2" sx={{ py: 0.25 }}>
+            <strong>{label}:</strong> {value}
+        </Typography>
+    );
+}
 
+/**
+ * Latest recorded house/property, shaped exactly like one GET /frames record.
+ * Shows only what the backend returns -- no address, no confidence.
+ *
+ * Read-only. This is the newest record, which changes on every poll and is
+ * unrelated to the house the operator selected, so it offers no action.
+ * Reporting is done on SelectedHouseCard.
+ */
+function PropertyCard({
+    property,
+    loading = false,
+    error = null,
+}) {
     if (!property) {
         return (
-            <Card sx={{ mt: 2 }}>
+            <Card sx={{ mb: 2, borderRadius: 3 }}>
                 <CardContent>
-                    <Typography variant="h6">
-                        Waiting for detection...
-                    </Typography>
+                    <Typography variant="h6">Current Property</Typography>
+                    {error ? (
+                        <Alert severity="error" sx={{ mt: 1 }}>
+                            Property data unavailable: {error}
+                        </Alert>
+                    ) : (
+                        <Typography variant="body2" color="text.secondary">
+                            {loading ? "Loading..." : "Waiting for detection..."}
+                        </Typography>
+                    )}
                 </CardContent>
             </Card>
         );
     }
 
+    const status = displayStatus(property.segregation_status);
+    const chipColor =
+        status === NOT_SEGREGATED
+            ? "error"
+            : status === SEGREGATED
+                ? "success"
+                : "default";
+
     return (
-        <Card
-            sx={{
-                mt: 2,
-                borderRadius: 3,
-                boxShadow: 4,
-            }}
-        >
+        <Card sx={{ mb: 2, borderRadius: 3, boxShadow: 4 }}>
             <CardContent>
 
-                <Typography variant="h5" gutterBottom>
-                    Current Building
+                <Typography variant="h6" gutterBottom>
+                    Latest Recorded Property
                 </Typography>
 
-                <Divider sx={{ mb: 2 }} />
+                <Divider sx={{ mb: 1.5 }} />
 
-                <Typography>
-                    <strong>Frame ID:</strong>{" "}
-                    {property.frame_id ?? "N/A"}
-                </Typography>
+                <Field
+                    label="Property / House"
+                    value={property.property_label ?? "Unmatched"}
+                />
+                <Field label="Frame ID" value={property.frame_id} />
+                <Field
+                    label="Owner"
+                    value={property.owner_name ?? "Not Available"}
+                />
+                <Field
+                    label="Phone"
+                    value={property.phone_number ?? "Not Available"}
+                />
+                <Field
+                    label="Email"
+                    value={property.email ?? "Not Available"}
+                />
+                <Field label="Latitude" value={property.latitude ?? "N/A"} />
+                <Field label="Longitude" value={property.longitude ?? "N/A"} />
+                <Field
+                    label="Capture Time"
+                    value={property.capture_time ?? "N/A"}
+                />
 
-                <Typography>
-                    <strong>Owner:</strong>{" "}
-                    {property.property?.owner_name ??
-                     property.owner_name ??
-                     "Unknown"}
-                </Typography>
-
-                <Typography>
-                    <strong>Address:</strong>{" "}
-                    {property.property?.address ??
-                     property.address ??
-                     "Unknown"}
-                </Typography>
-
-                <Typography>
-                    <strong>Confidence:</strong>{" "}
-                    {property.confidence != null
-                        ? `${(property.confidence * 100).toFixed(1)}%`
-                        : "N/A"}
-                </Typography>
-                <Typography>
+                <Typography variant="body2" component="div" sx={{ py: 0.5 }}>
                     <strong>Status:</strong>{" "}
-                    {property.status ?? "Segregated"}
-                </Typography>
-                <Typography>
-                    <strong>Latitude:</strong>{" "}
-                    {property.latitude ?? "N/A"}
-                </Typography>
-
-                <Typography>
-                    <strong>Longitude:</strong>{" "}
-                    {property.longitude ?? "N/A"}
+                    <Chip
+                        label={status}
+                        color={chipColor}
+                        size="small"
+                    />
                 </Typography>
 
-                <Typography>
-                    <strong>Altitude:</strong>{" "}
-                    {property.altitude ?? "N/A"} m
+                <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    component="div"
+                    sx={{ mt: 1 }}
+                >
+                    Read-only. Select a detected house to report it.
                 </Typography>
 
-                <Typography>
-                    <strong>Capture Time:</strong>{" "}
-                    {property.capture_time ?? "N/A"}
-                </Typography>
+                {error && (
+                    <Typography
+                        variant="caption"
+                        color="error"
+                        component="div"
+                        sx={{ mt: 1 }}
+                    >
+                        Refresh failed: {error}
+                    </Typography>
+                )}
 
             </CardContent>
         </Card>

@@ -10,6 +10,9 @@ env/
 
 # Environment variables
 .env
+.env.*
+!.env.example
+*.local
 
 # IDE
 .vscode/
@@ -21,6 +24,7 @@ env/
 
 # Logs
 *.log
+logs/
 
 # Generated files
 uploads/
@@ -37,12 +41,19 @@ frames/
 # YOLO/model files
 *.pt
 *.onnx
+*.pth
+*.engine
+backend/models/
+backend/weights/
 
 # OS
 .DS_Store
 Thumbs.db
+
 # Node.js
 node_modules/
+dist/
+dist-ssr/
 
 # GeoVision generated data
 captured_frames/
@@ -50,3 +61,9 @@ runs/
 
 # GeoVision evidence clips (local footage, never committed)
 evidence_clips/
+
+# Private imagery - photographs of real people, never commit
+person_crops/
+backend/person_crops/
+dataset/
+backend/dataset/

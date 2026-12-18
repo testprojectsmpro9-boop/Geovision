@@ -228,10 +228,19 @@ class VisionPipeline:
                 )
                 self.registry.expire(now=now)
 
-                self.history.add(now, detections)
+                # Depth is measured once per frame and attached to the
+                # detections *before* they enter the history. An RFID tap has
+                # to be attributed to the person closest to the camera at the
+                # tap instant, and that frame is long gone by the time the
+                # HTTP request lands.
+                measured = self._measure_depth(detections, depth)
+
+                self.history.add(now, [d for d, _ in measured])
                 self.crop_writer.maybe_save(color, detections, now=now)
 
-                observations = self._build_observations(detections, depth, now)
+                observations = self._build_observations(
+                    detections, depth, now, measured=measured
+                )
 
                 with self._frame_lock:
                     self._latest_annotated = annotated
@@ -267,25 +276,19 @@ class VisionPipeline:
 
     # -- observations -----------------------------------------------------
 
-    def _build_observations(
-        self,
-        detections: List[PersonDetection],
-        depth_image,
-        now: float,
-    ) -> List[dict]:
-        session_id = self.registry.session_id
-        location = None
-        if self.location_service is not None:
-            fix = self.location_service.current_fix()
-            location = fix.to_dict() if fix else None
+    def _measure_depth(self, detections: List[PersonDetection], depth_image) -> list:
+        """Pair every detection with its depth description, once per frame.
+
+        Returns ``[(detection_with_depth, depth_dict), ...]``. The detection
+        carries only ``depth_m``/``depth_valid`` -- enough to rank people by
+        distance later -- while the full dict feeds the outbound observation.
+        """
 
         intrinsics = self.source.intrinsics if self.source else None
         depth_scale = self.source.depth_scale if self.source else None
 
-        observations: List[dict] = []
+        measured = []
         for detection in detections:
-            binding = self.registry.binding_for_track(detection.track_id, now=now)
-
             depth = describe_person_depth(
                 bbox=detection.bbox,
                 depth_image=depth_image if self.settings.DEPTH_ENABLED else None,
@@ -295,6 +298,42 @@ class VisionPipeline:
                 min_m=self.settings.DEPTH_MIN_M,
                 max_m=self.settings.DEPTH_MAX_M,
             )
+            measured.append(
+                (
+                    detection.with_depth(depth["depth_m"], depth["depth_valid"]),
+                    depth,
+                )
+            )
+        return measured
+
+    def _build_observations(
+        self,
+        detections: List[PersonDetection],
+        depth_image=None,
+        now: float = 0.0,
+        measured: Optional[list] = None,
+    ) -> List[dict]:
+        """Observations for one frame.
+
+        ``measured`` lets the capture loop hand over the depth it already
+        computed for the history, so the depth patch is sampled once per
+        person per frame rather than twice. Callers that do not have it --
+        tests, and anything reconstructing a single frame -- pass detections
+        and a depth image as before.
+        """
+
+        if measured is None:
+            measured = self._measure_depth(detections, depth_image)
+
+        session_id = self.registry.session_id
+        location = None
+        if self.location_service is not None:
+            fix = self.location_service.current_fix()
+            location = fix.to_dict() if fix else None
+
+        observations: List[dict] = []
+        for detection, depth in measured:
+            binding = self.registry.binding_for_track(detection.track_id, now=now)
 
             observation = {
                 "session_id": session_id,

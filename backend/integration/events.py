@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 EVENT_TRACK_UPDATE = "TRACK_UPDATE"
 EVENT_RFID_TAP = "RFID_TAP"
 EVENT_WORKER_TRACK_BOUND = "WORKER_TRACK_BOUND"
+EVENT_NON_SEGREGATION_TRIGGER = "NON_SEGREGATION_TRIGGER"
 EVENT_EVIDENCE_READY = "EVIDENCE_READY"
 EVENT_HEARTBEAT = "HEARTBEAT"
 
@@ -39,6 +40,7 @@ EVENT_TYPES = (
     EVENT_TRACK_UPDATE,
     EVENT_RFID_TAP,
     EVENT_WORKER_TRACK_BOUND,
+    EVENT_NON_SEGREGATION_TRIGGER,
     EVENT_EVIDENCE_READY,
     EVENT_HEARTBEAT,
 )
@@ -304,6 +306,58 @@ def worker_track_bound_event(
     return reject_property_fields(event)
 
 
+def non_segregation_trigger_event(
+    source_id: str,
+    trigger_id: str,
+    episode_id: Optional[str],
+    collector_id: str,
+    rfid_uid: str,
+    track_id: Optional[int],
+    status: str,
+    timestamp: Optional[float] = None,
+    session_id: Optional[str] = None,
+    rfid_event_id: Optional[str] = None,
+    duplicate: bool = False,
+    reason: str = "",
+) -> dict:
+    """A bound collector says the waste in front of them is not segregated.
+
+    A *signal*, not a verdict. GeoVision reports that the person locked to
+    track N pressed their card against the reader while WASTRAQ's episode
+    ``episode_id`` was open; WASTRAQ decides which property that episode
+    belongs to and sets its segregation status. ``segregation_status`` is in
+    :data:`PROPERTY_FIELDS` for exactly that reason -- this builder must not
+    be able to assert one.
+
+    ``trigger_id`` is stable across repeats. A card held a moment too long,
+    a bouncing reader or a retried POST produces the same id with
+    ``duplicate: true``, so WASTRAQ can ingest idempotently.
+
+    Unresolved outcomes travel too: ``NO_ACTIVE_EPISODE`` with a null
+    ``episode_id`` is sent rather than swallowed, because WASTRAQ holds the
+    authoritative episode table and may know about a collection this edge
+    mirror does not.
+    """
+
+    event = _envelope(EVENT_NON_SEGREGATION_TRIGGER, source_id, timestamp)
+    event.update(
+        {
+            "trigger_id": trigger_id,
+            "episode_id": episode_id,
+            "collector_id": collector_id,
+            "rfid_uid": rfid_uid,
+            "track_id": track_id,
+            "trigger_status": status,
+            "duplicate": bool(duplicate),
+            "session_id": session_id,
+            "rfid_event_id": rfid_event_id,
+        }
+    )
+    if reason:
+        event["reason"] = reason
+    return reject_property_fields(event)
+
+
 def evidence_ready_event(
     source_id: str,
     clip_id: str,
@@ -315,11 +369,38 @@ def evidence_ready_event(
     timestamp: Optional[float] = None,
     frame_count: Optional[int] = None,
     session_id: Optional[str] = None,
+    episode_id: Optional[str] = None,
+    file_url: Optional[str] = None,
+    file_name: Optional[str] = None,
+    content_type: Optional[str] = None,
+    size_bytes: Optional[int] = None,
+    sha256: Optional[str] = None,
 ) -> dict:
     """A clip exists on the GeoVision machine and can be fetched on demand.
 
     A *reference*, never the bytes. Streaming raw video to WASTRAQ over the
     site wifi would be the fastest way to lose the tracking loop.
+
+    Two strings that must never be confused, and are kept apart here:
+
+    ``file_path``
+        Where the clip sits on *this Windows machine*. Provenance only. It is
+        meaningless as a path on the Mac and WASTRAQ stores it as a
+        source reference, never as something to open.
+    ``file_url``
+        How to *retrieve* the bytes: ``/evidence/clips/{clip_id}/file``,
+        absolute when this node has been told its own reachable address.
+        Derived from the clip id, so it contains no filesystem layout.
+
+    ``content_type``, ``size_bytes`` and ``sha256`` describe what will come
+    back from that URL, so WASTRAQ can decide whether to fetch, and verify
+    what it got. All five are optional: a clip whose file cannot be resolved
+    is still announced, with the retrieval fields absent rather than
+    pointing at a URL this node cannot serve.
+
+    ``episode_id`` is carried when the clip was triggered inside a
+    collection WASTRAQ had open. Mirrored, never decided here -- and it names
+    an episode, not a property.
     """
 
     event = _envelope(EVENT_EVIDENCE_READY, source_id, timestamp)
@@ -331,8 +412,15 @@ def evidence_ready_event(
             "end_time": iso_utc(end_time),
             "track_id": track_id,
             "rfid_event_id": rfid_event_id,
+            "episode_id": episode_id,
             "frame_count": frame_count,
             "session_id": session_id,
+            # Retrieval. Null means "no fetchable file", not "fetch failed".
+            "file_url": file_url,
+            "file_name": file_name,
+            "content_type": content_type,
+            "size_bytes": size_bytes,
+            "sha256": sha256,
         }
     )
     return reject_property_fields(event)

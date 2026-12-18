@@ -45,6 +45,40 @@ class RFIDEventIn(BaseModel):
         return (self.rfid_id or self.rfid_uid or "").strip()
 
 
+class EpisodeIn(BaseModel):
+    """An open collection episode, pushed here by WASTRAQ.
+
+    Deliberately property-free, and the omission is the point: WASTRAQ knows
+    which house track 35 is standing at, GeoVision only needs to know *that*
+    it is standing at one, so a second RFID tap has a subject. Any
+    property-naming field that arrives anyway is dropped by
+    ``EpisodeRegistry.sanitize`` before storage.
+
+    ``association_status`` carries WASTRAQ's own confidence wording. Only
+    ``AUTO_ASSOCIATED`` and ``REVIEW`` may be flagged by a re-tap; anything
+    else is reported back as ``EPISODE_NOT_ACTIONABLE`` rather than acted on.
+    """
+
+    episode_id: str = Field(description="WASTRAQ's opaque episode handle")
+    track_id: int = Field(description="The camera track servicing the property")
+    association_status: str = Field(
+        default="AUTO_ASSOCIATED",
+        description="AUTO_ASSOCIATED or REVIEW",
+    )
+    collector_id: Optional[str] = Field(
+        default=None,
+        description="Optional cross-check against the locked binding",
+    )
+    session_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "GeoVision vision session the track id belongs to. Rejected if "
+            "it names a session that has already ended."
+        ),
+    )
+    opened_at: Optional[Union[str, float]] = None
+
+
 class LocationIn(BaseModel):
     """A position pushed from a phone or laptop browser."""
 
@@ -67,4 +101,11 @@ class EvidenceRequestIn(BaseModel):
     timestamp: Optional[Union[str, float]] = None
     track_id: Optional[int] = None
     rfid_event_id: Optional[str] = None
+    episode_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "WASTRAQ's episode handle, if this capture belongs to one. "
+            "Carried through to EVIDENCE_READY; never invented here."
+        ),
+    )
     reason: Optional[str] = None

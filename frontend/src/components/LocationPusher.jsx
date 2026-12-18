@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "../api";
 
+// A fresh reading is taken and pushed on this interval, comfortably inside
+// the backend's freshness limit (GEOVISION_LOCATION_MAX_AGE_S, 30 s).
+// Polling rather than watchPosition: a watch only fires when the position
+// changes, so a stationary device would let the fix go stale, and a pending
+// getCurrentPosition alongside an active watch can stall in Chrome.
+const REFRESH_MS = 15000;
+
+const GEO_OPTIONS = { enableHighAccuracy: true, maximumAge: 2000, timeout: 12000 };
+
 /**
  * Pushes this browser's geolocation to the backend.
  *
@@ -18,14 +27,17 @@ function LocationPusher({ source = "PHONE" }) {
     const [watching, setWatching] = useState(false);
     const [lastFix, setLastFix] = useState(null);
     const [error, setError] = useState("");
-    const watchId = useRef(null);
+    const refreshId = useRef(null);
 
     const secure = window.isSecureContext;
 
     useEffect(() => {
         return () => {
-            if (watchId.current !== null) {
-                navigator.geolocation.clearWatch(watchId.current);
+            // The ref is reset too: a remount (React StrictMode does one in
+            // development) must be able to start sharing again.
+            if (refreshId.current !== null) {
+                clearInterval(refreshId.current);
+                refreshId.current = null;
             }
         };
     }, []);
@@ -63,21 +75,53 @@ function LocationPusher({ source = "PHONE" }) {
             setError("This browser has no Geolocation API");
             return;
         }
-        watchId.current = navigator.geolocation.watchPosition(
-            push,
-            (err) => setError(err.message),
-            { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
-        );
+        if (refreshId.current !== null) return;
+
+        const onError = (err) => setError(err.message);
+        const read = () =>
+            navigator.geolocation.getCurrentPosition(push, onError, GEO_OPTIONS);
+
+        read();
+        refreshId.current = setInterval(read, REFRESH_MS);
         setWatching(true);
     };
 
     const stop = () => {
-        if (watchId.current !== null) {
-            navigator.geolocation.clearWatch(watchId.current);
-            watchId.current = null;
+        if (refreshId.current !== null) {
+            clearInterval(refreshId.current);
+            refreshId.current = null;
         }
         setWatching(false);
     };
+
+    // Once the user has granted geolocation, share without another click.
+    // Denied or not yet asked: nothing is sent and the button stays.
+    useEffect(() => {
+        if (!navigator.permissions?.query || !navigator.geolocation) return;
+
+        let status = null;
+        const apply = () => {
+            if (status.state === "granted") start();
+            if (status.state === "denied") {
+                stop();
+                setError("Location permission denied; no location is sent.");
+            }
+        };
+
+        navigator.permissions
+            .query({ name: "geolocation" })
+            .then((result) => {
+                status = result;
+                apply();
+                status.onchange = apply;
+            })
+            .catch(() => {});
+
+        return () => {
+            if (status) status.onchange = null;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     return (
         <div

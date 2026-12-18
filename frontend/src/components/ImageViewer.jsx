@@ -7,6 +7,8 @@ import {
 
 import CloseIcon from "@mui/icons-material/Close";
 
+import { displayStatus } from "../api";
+
 function ImageViewer({ open, frame, onClose }) {
     if (!frame) return null;
 
@@ -60,7 +62,21 @@ function ImageViewer({ open, frame, onClose }) {
 
         <p><strong>Frame ID:</strong> {data.frame_id}</p>
 
+        <p><strong>Filename:</strong> {data.image_name}</p>
+
         <p><strong>Capture Time:</strong> {data.capture_time}</p>
+
+        <h3>Property</h3>
+
+        <p><strong>Property / House:</strong> {data.property_label ?? "Unmatched"}</p>
+
+        <p><strong>Owner:</strong> {data.owner_name ?? "Not Available"}</p>
+
+        <p><strong>Phone:</strong> {data.phone_number ?? "Not Available"}</p>
+
+        <p><strong>Email:</strong> {data.email ?? "Not Available"}</p>
+
+        <p><strong>Segregation:</strong> {displayStatus(data.segregation_status)}</p>
 
         <p><strong>Latitude:</strong> {data.latitude}</p>
 

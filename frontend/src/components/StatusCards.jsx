@@ -1,61 +1,47 @@
-const cards = [
-    {
-        title: "FPS",
-        value: "0.0"
-    },
-    {
-        title: "RESOLUTION",
-        value: "640 × 480"
-    },
-    {
-        title: "RECORDING",
-        value: "OFF"
-    },
-    {
-        title: "DURATION",
-        value: "00:00:00"
-    },
-    {
-        title: "FRAMES",
-        value: "0"
-    }
-];
-
-
 function StatusCards({
     fps,
-    resolution,
     recording,
-    duration,
-    frames
+    frames,
+    totalHouses,
+    segregated,
+    notSegregated
 }) {
 
+    // Camera metrics come from /demo/stats; house counts from GET /frames.
     const cards = [
         {
             title: "FPS",
             value: fps.toFixed(1)
         },
         {
-            title: "RESOLUTION",
-            value: resolution
-        },
-        {
             title: "RECORDING",
             value: recording ? "ON" : "OFF"
         },
         {
-            title: "DURATION",
-            value: duration
-        },
-        {
             title: "FRAMES",
             value: frames
+        },
+        {
+            title: "TOTAL DETECTIONS",
+            value: totalHouses
+        },
+        {
+            title: "SEGREGATED",
+            value: segregated
+        },
+        {
+            title: "NOT SEGREGATED",
+            value: notSegregated
         }
     ];
 
     return (
 
-        <div className="panel cards">
+        <div
+            className="panel cards"
+            // One row whatever the card count (index.css fixes 5 columns).
+            style={{ gridTemplateColumns: `repeat(${cards.length}, 1fr)` }}
+        >
 
             {cards.map((card) => (
 

@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
+import { Alert } from "@mui/material";
 import FramesTable from "../components/FramesTable";
-import { API_BASE } from "../api";
+import { getJSON } from "../api";
+
 function Frames() {
 
     const [frames, setFrames] = useState([]);
+    const [loadError, setLoadError] = useState(null);
 
     useEffect(() => {
 
@@ -11,24 +14,14 @@ function Frames() {
 
             try {
 
-                const response = await fetch(`${API_BASE}/frames`);
-                console.log("Status:", response.status);
-                const data = await response.json();
-                console.table(
-    data.slice(0, 10).map((f) => ({
-        id: f.frame_id,
-        name: f.image_name,
-        path: f.image_path,
-    }))
-);
-
-setFrames(data);
-
+                const data = await getJSON("/frames");
                 setFrames(data);
+                setLoadError(null);
 
             } catch (err) {
 
                 console.error(err);
+                setLoadError(err.message);
 
             }
 
@@ -38,13 +31,33 @@ setFrames(data);
 
     }, []);
 
+    // Applied only after the backend confirmed the update.
+    const handleStatusChange = (frameId, status) => {
+        setFrames((prev) =>
+            prev.map((frame) =>
+                frame.frame_id === frameId
+                    ? { ...frame, segregation_status: status }
+                    : frame
+            )
+        );
+    };
+
     return (
 
         <div style={{ padding: "30px" }}>
 
             <h2>Captured Frames</h2>
 
-            <FramesTable frames={frames} />
+            {loadError && (
+                <Alert severity="error" sx={{ mb: 2 }}>
+                    Could not load frames: {loadError}
+                </Alert>
+            )}
+
+            <FramesTable
+                frames={frames}
+                onStatusChange={handleStatusChange}
+            />
         </div>
 
     );

@@ -39,13 +39,23 @@ property generation · the property matcher · confidence and ambiguity
 policy · final property association · non-segregation claim state ·
 evidence review and dashboards.
 
+WASTRAQ also **pushes** the one piece of that state GeoVision needs back
+down: which locked track currently has a collection episode open
+(`POST /episodes/active`). That is a mirror, not a second implementation —
+no dwell logic, no service zones and no property id live on the Windows
+node, and the mirror is advisory: every re-tap outcome, resolved or not, is
+still published to WASTRAQ for the final word.
+
 ### What GeoVision must never send
 
 No event contains `property_id`, `property_name`, `service_zone_id`,
 `segregation_status`, `collection_event_id` or any sibling. This is not left
 to discipline: `integration/events.py` defines `PROPERTY_FIELDS` and every
 builder runs `reject_property_fields()`, which strips and logs an error if
-one ever appears. A test asserts it for all five event types.
+one ever appears. A test asserts it for all six event types, including
+`NON_SEGREGATION_TRIGGER` — which is why that event says *that* a collector
+flagged non-segregation and never *which* property, nor its
+`segregation_status`.
 
 GeoVision still contains a legacy 50 m nearest-GPS property matcher
 (`backend/legacy_property_match.py`, `routes/legacy.py`). It is **demo-only
@@ -85,6 +95,10 @@ The variables that matter for integration:
 | `GEOVISION_EVIDENCE_CAPTURE_HZ` | `10` | Frames retained per second (below camera FPS on purpose). |
 | `GEOVISION_EVIDENCE_PRE_S` / `_POST_S` | `10` / `3` | Clip window around a trigger. |
 | `GEOVISION_EVIDENCE_AUTO_ON_RFID` | `true` | Save a clip when a tap resolves to a track. |
+| `GEOVISION_EVIDENCE_AUTO_ON_NON_SEGREGATION` | `true` | Save a clip when a bound collector flags non-segregation. |
+| `GEOVISION_RFID_DEPTH_MARGIN_M` | `0.5` | Metres the closest person must beat the runner-up by, or the tap is `AMBIGUOUS`. |
+| `GEOVISION_EPISODE_MAX_AGE_S` | `180` | How long a pushed episode stays live without an update from WASTRAQ. |
+| `GEOVISION_NON_SEGREGATION_DEBOUNCE_S` | `10` | A bouncing reader raises one trigger, not several. |
 
 Secrets: the only credential in this backend is `GEOVISION_DB_PASSWORD`, and
 it has **no default** — an unset password fails loudly at first use rather
@@ -110,10 +124,43 @@ than shipping in source. Nothing logs it.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/rfid/events` | Ingest one RFID tap. Body: `{"rfid_uid": "...", "timestamp": "..."}` (or `rfid_id`). |
-| `GET` | `/rfid/zone` | The configured evidence zone, for drawing on the preview. |
-| `GET` | `/worker-bindings` | Live `collector_id ↔ track_id` bindings. |
-| `DELETE` | `/worker-bindings/{collector_id}` | Release a binding (end of shift). |
+| `POST` | `/rfid/events` | Ingest one RFID tap. Body: `{"rfid_uid": "...", "timestamp": "..."}` (or `rfid_id`). **What it does depends on state** — see section 3a. |
+| `GET` | `/rfid/zone` | The configured evidence zone and the selection order, for drawing on the preview. |
+| `GET` | `/worker-bindings` | Live `collector_id ↔ track_id` bindings, plus `active_picker_tracks`. |
+| `DELETE` | `/worker-bindings/{collector_id}` | Release a binding (end of shift). Also drops that track's mirrored episode. |
+
+### Episodes — **WASTRAQ writes these**
+
+WASTRAQ is authoritative for property association and for the episode table.
+These endpoints are an inbound mirror so a *second* RFID tap has a subject;
+GeoVision opens no episode of its own and stores no property id.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/episodes/active` | WASTRAQ: "track 35 has episode E-12 open, AUTO_ASSOCIATED". |
+| `DELETE` | `/episodes/{episode_id}` | WASTRAQ: "that collection is finished". |
+| `GET` | `/episodes` | What this edge node currently believes. Diagnostic. |
+
+Request body for `POST /episodes/active`:
+
+```json
+{
+  "episode_id": "EP-HOUSE-2",
+  "track_id": 35,
+  "association_status": "AUTO_ASSOCIATED",
+  "collector_id": "PICKER-01",
+  "session_id": "9f2c1ab0c3d4"
+}
+```
+
+`association_status` must be `AUTO_ASSOCIATED` or `REVIEW` for a re-tap to
+flag it; anything else is mirrored but answers `EPISODE_NOT_ACTIONABLE`.
+`session_id` is optional and checked when present — a track id from a
+previous capture run names a different human, so it is rejected with
+`STALE_SESSION`. Any property-naming field in the body (`property_id`,
+`house_number`, `segregation_status`, …) is dropped before storage and
+logged as an error. Always HTTP 200; `accepted: false` with a `reason` is a
+state disagreement to record, not a transport error to retry.
 
 ### Location
 
@@ -135,6 +182,85 @@ than shipping in source. Nothing logs it.
 | `GET` | `/health` | Every subsystem, including WASTRAQ and evidence. |
 
 ---
+
+## 3a. What an RFID tap means
+
+The reader sends the same eight hex digits every time. What the tap *does*
+is decided by the state it lands in.
+
+```
+                    ┌──────────────────────────────┐
+   tap ────────────►│ is this collector bound?     │
+                    └───────┬──────────────┬───────┘
+                            │ no           │ yes
+                            ▼              ▼
+                    IDENTIFY + LOCK   "not segregated here"
+```
+
+### Case 1 — no collector bound: identify and lock
+
+1. Resolve the UID against the collector registry. An unknown tag does
+   nothing at all — no binding, no flag.
+2. Take every track the camera saw within `GEOVISION_RFID_MATCH_WINDOW_S`
+   of the tap timestamp.
+3. Choose the tapper, strongest evidence first:
+
+   | Rule | When | Confidence |
+   |---|---|---|
+   | `DEPTH_IN_ZONE` | Valid-depth tracks overlap the reader zone → **closest to the camera** wins | zone coverage + metre separation |
+   | `DEPTH_ANY` | Zone singles nobody out → every valid-depth track is eligible, **closest to the camera** wins | discounted; `reason` says why |
+   | `ZONE_OVERLAP` | No usable depth anywhere in the window → original zone-overlap rule | as before |
+
+4. The winner must be at least `GEOVISION_RFID_DEPTH_MARGIN_M` nearer than
+   the runner-up. Two people shoulder to shoulder at the reader stay
+   `AMBIGUOUS` and **nothing is bound**.
+5. On success the track is **locked**: `PICKER-01 → track 35`.
+
+The lock is the point. Nothing re-runs the "who is closest" question once a
+binding exists — not the next frame, not a nearer stranger, not the
+collector's own next tap. It is released only by the binding grace timeout
+(`GEOVISION_BINDING_GRACE_S`), a new capture session, or
+`DELETE /worker-bindings/{collector_id}`.
+
+The response carries `intent: "BIND"` and `selection_rule` so the dashboard
+can show *why* a track was chosen.
+
+### Case 2 — bound collector, episode open: not segregated
+
+The same card now means "the waste at the property I am servicing is not
+segregated". Accepted only when all of these hold:
+
+* the collector is already bound, and the UID resolves to **that** collector;
+* WASTRAQ has an episode open on that collector's locked track;
+* the episode is `AUTO_ASSOCIATED` or `REVIEW`.
+
+Then the episode is flagged, a `NON_SEGREGATION_TRIGGER` is published and an
+evidence clip is requested. **Idempotent**: a bounced reader, a card held too
+long or a retried POST returns the *same* `trigger_id` with
+`status: DUPLICATE_TRIGGER`, and no second clip.
+
+### Case 3 — bound collector, no episode open
+
+Nothing is marked. Not the previous property, not a nearby one, not a guess.
+The response is `NO_ACTIVE_EPISODE` — and it is still published to WASTRAQ,
+which holds the authoritative episode table and may know about a collection
+this edge mirror does not.
+
+### Statuses
+
+| `status` | `intent` | Meaning |
+|---|---|---|
+| `BOUND` | `BIND` | Collector locked to a track |
+| `AMBIGUOUS` | `BIND` | Two plausible people; nothing bound |
+| `NO_TRACK_IN_READER_ZONE` | `BIND` | Nobody at the reader and no depth to rank by |
+| `NO_TRACK_DATA` | `BIND` | Camera not running around that timestamp |
+| `UNKNOWN_RFID` | `null` | Tag not assigned to a collector |
+| `NON_SEGREGATION` | `NON_SEGREGATION` | Episode flagged; clip requested |
+| `DUPLICATE_TRIGGER` | `NON_SEGREGATION` | Already flagged; nothing changed |
+| `NO_ACTIVE_EPISODE` | `NON_SEGREGATION` | No open episode; **nothing marked** |
+| `EPISODE_NOT_ACTIONABLE` | `NON_SEGREGATION` | Episode not associated confidently enough |
+
+All of them are HTTP 200.
 
 ## 4. Event payloads
 
@@ -250,6 +376,36 @@ WASTRAQ rather than resolved by a guess.
 }
 ```
 
+### NON_SEGREGATION_TRIGGER
+
+```json
+{
+  "event_type": "NON_SEGREGATION_TRIGGER",
+  "event_id": "...",
+  "timestamp": "2026-08-29T07:14:02.118Z",
+  "source_id": "GEOVISION-RFID-01",
+  "trigger_id": "6d0c1e4a-...",
+  "episode_id": "EP-HOUSE-2",
+  "collector_id": "PICKER-01",
+  "rfid_uid": "04A1B2C3",
+  "track_id": 35,
+  "trigger_status": "NON_SEGREGATION",
+  "duplicate": false,
+  "session_id": "9f2c1ab0c3d4",
+  "rfid_event_id": "<event_id of the RFID_TAP>"
+}
+```
+
+A **signal, not a verdict**. It says the collector locked to track 35 tapped
+their card while WASTRAQ's episode `EP-HOUSE-2` was open. WASTRAQ decides
+which property that episode belongs to and sets its segregation status —
+`segregation_status` is a forbidden field here for exactly that reason.
+
+Deduplicate on `trigger_id`, not `event_id`: repeats carry the same
+`trigger_id` with `duplicate: true`. Unresolved outcomes are sent too, with
+`trigger_status` set to `NO_ACTIVE_EPISODE` or `EPISODE_NOT_ACTIONABLE` and
+a null `episode_id`.
+
 ### EVIDENCE_READY
 
 ```json
@@ -260,8 +416,14 @@ WASTRAQ rather than resolved by a guess.
   "source_id": "GEOVISION-D455-01",
   "track_id": 17,
   "rfid_event_id": "...",
+  "episode_id": "EP-...",
   "clip_id": "CLIP-3f2a1b0c9d8e",
   "file_path": "C:\\...\\backend\\evidence_clips\\CLIP-3f2a1b0c9d8e.mp4",
+  "file_url": "http://192.168.1.42:8000/evidence/clips/CLIP-3f2a1b0c9d8e/file",
+  "file_name": "CLIP-3f2a1b0c9d8e.mp4",
+  "content_type": "video/mp4",
+  "size_bytes": 1483920,
+  "sha256": "9f86d081...",
   "start_time": "2026-08-28T07:10:02.341Z",
   "end_time": "2026-08-28T07:10:15.341Z",
   "frame_count": 131,
@@ -271,6 +433,61 @@ WASTRAQ rather than resolved by a guess.
 
 A **reference**, never bytes. The clip stays on the GeoVision machine;
 WASTRAQ fetches it only if a human reviews the claim.
+
+Two strings that must never be confused:
+
+| Field | What it is | What WASTRAQ does with it |
+|---|---|---|
+| `file_path` | where the clip sits on **this Windows machine** | provenance only — stored, displayed, never opened or linked |
+| `file_url` | how to **retrieve** the bytes | fetched on demand, then stored on the Mac |
+
+`file_url` is derived from the clip id, never from the path, so it exposes no
+filesystem layout. It is absolute when `GEOVISION_PUBLIC_BASE_URL` is set and
+relative (`/evidence/clips/{clip_id}/file`) otherwise — this node does not
+guess at a hostname it cannot verify, and WASTRAQ already knows how it
+reached here.
+
+`episode_id` is present when the clip was captured inside a collection
+WASTRAQ had open on that track. Mirrored from WASTRAQ, never decided here,
+and it names an *episode* — not a property.
+
+All five retrieval fields are optional and `null` together when the file
+cannot be resolved back inside the evidence directory. `null` means "no
+fetchable file", never "fetch failed": the event still goes out so the clip
+is on record.
+
+The event is published **after** the file is closed and renamed into place,
+so the URL is live the moment WASTRAQ reads it.
+
+### Fetching a clip
+
+```
+GET /evidence/clips/{clip_id}/file
+```
+
+| Status | When |
+|---|---|
+| `200` | the clip; `video/mp4`, `Content-Disposition: inline`, `Accept-Ranges: bytes` so a `<video>` element can seek |
+| `400` | malformed clip id (`{"code": "INVALID_CLIP_ID"}`) |
+| `404` | no such clip, or one that resolves outside the evidence directory |
+| `409` | the clip was written as a directory of stills, not one video file |
+| `503` | `GEOVISION_EVIDENCE_SERVE_ENABLED=false` |
+
+Read-only and idempotent — fetch it as often as you like; nothing on this
+side changes. `HEAD` is served too, so size and content type can be checked
+before committing to a download.
+
+**Lookup is by clip id, never by path.** No route, query parameter or event
+field on this side accepts a filesystem path from the network, so directory
+traversal has no entry point rather than a filter in front of it. The id must
+match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (no separators, no `..`), and the
+resolved file is re-checked against the resolved evidence root, which also
+catches a symlink or junction planted *inside* that directory.
+
+**No authentication.** The Mac sends no credential and this asks for none; a
+shared secret living in two `.env` files on a demo LAN buys less than it
+costs. Bind the API to the LAN interface, not to the internet — see
+§ *Firewall*.
 
 ### HEARTBEAT (optional)
 

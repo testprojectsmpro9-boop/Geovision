@@ -6,17 +6,28 @@ nothing here imports a router, so the dependency graph stays acyclic.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Optional
 
 import config
-from database import collector_for_rfid
-from evidence import RollingClipBuffer
-from integration import EventPublisher, WastraqClient, iso_utc
+from database import collector_for_rfid, db_cursor
+from demo_persistence import DemoDetectionPersister
+from evidence import RollingClipBuffer, retrieval_metadata
+from integration import EventPublisher, WastraqClient, evidence_ready_event, iso_utc
 from location import LocationService, MockLocationProvider
-from vision import RFIDBindingService, RFIDEvidenceZone, TrackHistory, WorkerRegistry
+from vision import (
+    EpisodeRegistry,
+    RFIDBindingService,
+    RFIDEvidenceZone,
+    TrackHistory,
+    WorkerRegistry,
+)
 from vision.pipeline import VisionPipeline
+from vision.demo_pipeline import DemoBuildingPipeline
+
+logger = logging.getLogger(__name__)
 
 #: There is no RFID reader driver in this repository. Taps arrive over HTTP
 #: from whatever bridges the physical reader (an ESP32, a serial daemon, the
@@ -36,6 +47,12 @@ track_history = TrackHistory(maxlen=300)
 
 rfid_zone = RFIDEvidenceZone.from_tuple(config.RFID_ZONE)
 
+#: A mirror of the episodes WASTRAQ has open, pushed here over
+#: POST /episodes/active. GeoVision opens nothing itself and stores no
+#: property; this exists only so a second tap from a bound collector has an
+#: unambiguous subject.
+episode_registry = EpisodeRegistry(max_age_s=config.EPISODE_MAX_AGE_S)
+
 rfid_service = RFIDBindingService(
     zone=rfid_zone,
     history=track_history,
@@ -45,6 +62,13 @@ rfid_service = RFIDBindingService(
     match_window_s=config.RFID_MATCH_WINDOW_S,
     min_overlap=config.RFID_MIN_OVERLAP,
     ambiguity_margin=config.RFID_AMBIGUITY_MARGIN,
+    depth_margin_m=config.RFID_DEPTH_MARGIN_M,
+    episodes=episode_registry,
+    retap_debounce_s=config.NON_SEGREGATION_DEBOUNCE_S,
+    # One physical tap is several reads. Within this window a repeat read of
+    # the same card returns the binding it already made instead of being
+    # mistaken for the collector's next instruction.
+    bind_echo_s=config.RFID_BIND_ECHO_S,
 )
 
 # --- location -------------------------------------------------------------
@@ -91,6 +115,65 @@ clip_buffer = RollingClipBuffer(
     enabled=config.EVIDENCE_ENABLED,
 )
 
+
+def evidence_retrieval_fields(clip) -> dict:
+    """How WASTRAQ fetches this clip: ``file_url`` and what it will get.
+
+    Empty when serving is disabled or the file cannot be resolved back inside
+    the evidence directory. Announcing a URL that this node will answer 404
+    for is worse than announcing none: the Mac would keep a broken promise on
+    record instead of a clip with no media.
+    """
+
+    if not config.EVIDENCE_SERVE_ENABLED:
+        return {}
+    return retrieval_metadata(
+        clip.clip_id,
+        config.EVIDENCE_DIR,
+        hint=clip.file_path,
+        base_url=config.EVIDENCE_PUBLIC_BASE_URL,
+        hash_max_bytes=config.EVIDENCE_HASH_MAX_BYTES,
+    )
+
+
+def publish_evidence_ready(clip) -> Optional[dict]:
+    """Announce a finished clip to WASTRAQ. Returns the event, or ``None``.
+
+    The single place EVIDENCE_READY is built, so the manual endpoint and the
+    two RFID-triggered captures cannot drift into announcing different
+    shapes for the same thing.
+
+    Called from the evidence worker thread once the file is closed and
+    renamed into place -- never before, because the URL in this event is live
+    the moment WASTRAQ reads it. A clip that ended in any state other than
+    READY is logged and not announced: there is nothing to fetch.
+    """
+
+    if clip.status != "READY" or not clip.file_path:
+        logger.info(
+            "Evidence clip %s finished as %s; nothing published",
+            clip.clip_id,
+            clip.status,
+        )
+        return None
+
+    event = evidence_ready_event(
+        source_id=config.SOURCE_ID,
+        clip_id=clip.clip_id,
+        file_path=clip.file_path,
+        start_time=clip.start_time,
+        end_time=clip.end_time,
+        track_id=clip.track_id,
+        rfid_event_id=clip.rfid_event_id,
+        episode_id=getattr(clip, "episode_id", None),
+        frame_count=clip.frame_count,
+        session_id=clip.session_id,
+        **evidence_retrieval_fields(clip),
+    )
+    publisher.publish(event)
+    return event
+
+
 # --- vision ---------------------------------------------------------------
 
 pipeline = VisionPipeline(
@@ -100,6 +183,29 @@ pipeline = VisionPipeline(
     location_service=location_service,
     publisher=publisher,
     clip_buffer=clip_buffer,
+)
+# --- original GeoVision building demo ------------------------------------
+
+demo_persister = (
+    DemoDetectionPersister(
+        frames_dir=config.CAPTURED_FRAMES_DIR,
+        cursor_factory=db_cursor,
+        location_service=location_service,
+        # A MOCK fix is invented coordinates unless mock was chosen on purpose.
+        allow_mock_location=config.LOCATION_PROVIDER == "mock",
+        min_confidence=config.DEMO_PERSIST_MIN_CONFIDENCE,
+        min_consecutive=config.DEMO_PERSIST_MIN_CONSECUTIVE,
+        debounce_s=config.DEMO_PERSIST_DEBOUNCE_S,
+        persist_building=config.DEMO_PERSIST_BUILDING,
+    )
+    if config.DEMO_PERSIST_ENABLED
+    else None
+)
+
+demo_pipeline = DemoBuildingPipeline(
+    settings=config,
+    location_service=location_service,
+    persister=demo_persister,
 )
 
 
@@ -166,6 +272,10 @@ def integration_status() -> dict:
         "last_rfid_event_id": integration_state.last_rfid_event_id,
         "last_rfid_status": integration_state.last_rfid_status,
         "worker_bindings": len(worker_registry.bindings()),
+        "active_picker_tracks": worker_registry.active_track_ids(),
+        # Mirrored from WASTRAQ; zero here means WASTRAQ has not pushed any,
+        # not that no collection is happening.
+        "open_episodes": len(episode_registry.episodes()),
         "publisher": publisher.stats(),
         "wastraq": wastraq_client.describe(),
         "evidence": clip_buffer.stats(),

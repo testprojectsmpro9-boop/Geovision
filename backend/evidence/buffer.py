@@ -26,6 +26,7 @@ so the whole module is testable with no vision stack installed.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 import uuid
@@ -47,6 +48,10 @@ class ClipRequest:
     end_time: float
     track_id: Optional[int] = None
     rfid_event_id: Optional[str] = None
+    #: WASTRAQ's episode handle, when the clip was triggered inside one.
+    #: Carried, never invented: GeoVision mirrors episodes and opens none, so
+    #: this is null for a clip captured outside a collection.
+    episode_id: Optional[str] = None
     session_id: Optional[str] = None
     status: str = "PENDING"
     file_path: Optional[str] = None
@@ -62,6 +67,7 @@ class ClipRequest:
             "frame_count": self.frame_count,
             "track_id": self.track_id,
             "rfid_event_id": self.rfid_event_id,
+            "episode_id": self.episode_id,
             "session_id": self.session_id,
             "trigger_time": self.trigger_time,
             "start_time": self.start_time,
@@ -96,6 +102,17 @@ def default_writer(frames: List[bytes], path: Path, fps: float) -> Optional[str]
     Falls back to a directory of numbered JPEGs when OpenCV (or the codec)
     is unavailable: a folder of stills is still usable evidence, whereas a
     failed write is none.
+
+    Written to ``<clip>.part.mp4`` and renamed into place only after the
+    encoder has been released and the result is a non-empty file. Since
+    STEP 4B the clip is *servable over HTTP* the moment its path is
+    announced, so the final name must never exist while it is still being
+    filled -- a reviewer fetching a half-muxed MP4 sees a broken clip and
+    concludes the evidence is broken.
+
+    The temporary name keeps the ``.mp4`` extension deliberately: OpenCV's
+    FFMPEG backend picks the muxer from the extension and refuses a bare
+    ``.part``.
     """
 
     if not frames:
@@ -107,6 +124,11 @@ def default_writer(frames: List[bytes], path: Path, fps: float) -> Optional[str]
     except Exception:
         return _write_stills(frames, path)
 
+    video_path = path.with_suffix(".mp4")
+    # with_name, not with_suffix: a clip id is dot-free today, but a suffix
+    # containing a dot is not something to rely on with_suffix accepting.
+    partial_path = video_path.with_name(f"{video_path.stem}.part.mp4")
+
     try:
         first = cv2.imdecode(np.frombuffer(frames[0], dtype=np.uint8), cv2.IMREAD_COLOR)
         if first is None:
@@ -114,8 +136,9 @@ def default_writer(frames: List[bytes], path: Path, fps: float) -> Optional[str]
         height, width = first.shape[:2]
 
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        video_path = path.with_suffix(".mp4")
-        writer = cv2.VideoWriter(str(video_path), fourcc, max(1.0, fps), (width, height))
+        writer = cv2.VideoWriter(
+            str(partial_path), fourcc, max(1.0, fps), (width, height)
+        )
         if not writer.isOpened():
             return _write_stills(frames, path)
 
@@ -124,10 +147,32 @@ def default_writer(frames: List[bytes], path: Path, fps: float) -> Optional[str]
             if image is not None:
                 writer.write(image)
         writer.release()
+
+        if not partial_path.is_file() or partial_path.stat().st_size == 0:
+            logger.warning(
+                "Encoder produced no bytes for %s; falling back to stills",
+                path.name,
+            )
+            _discard(partial_path)
+            return _write_stills(frames, path)
+
+        # Atomic on both NTFS and APFS for a same-directory replace.
+        os.replace(partial_path, video_path)
         return str(video_path)
     except Exception as exc:
         logger.warning("Video write failed (%r); falling back to stills", exc)
+        _discard(partial_path)
         return _write_stills(frames, path)
+
+
+def _discard(path: Path) -> None:
+    """Remove a half-written clip. Never raises: this runs in a finally-ish."""
+
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError as exc:  # pragma: no cover - platform dependent
+        logger.debug("Could not remove partial clip %s: %r", path.name, exc)
 
 
 def _write_stills(frames: List[bytes], path: Path) -> Optional[str]:
@@ -261,6 +306,7 @@ class RollingClipBuffer:
         session_id: Optional[str] = None,
         on_ready: Optional[Callable[[ClipRequest], None]] = None,
         blocking: bool = False,
+        episode_id: Optional[str] = None,
     ) -> ClipRequest:
         """Ask for ``T-pre .. T+post`` around ``trigger_time``.
 
@@ -277,6 +323,7 @@ class RollingClipBuffer:
             end_time=trigger + self.post_s,
             track_id=track_id,
             rfid_event_id=rfid_event_id,
+            episode_id=episode_id,
             session_id=session_id,
         )
 

@@ -9,6 +9,7 @@ The architectural boundary this package exists to hold::
     per-track depth + camera XYZ      world trajectory
     absolute timestamps               collection episodes
     RFID tap -> track attribution     candidate properties
+    non-segregation trigger signal    segregation status + review policy
     coarse location                   property matcher
     evidence clip references          confidence / ambiguity policy
                                       final property association
@@ -29,6 +30,7 @@ from .client import TransportError, WastraqClient
 from .events import (
     EVENT_EVIDENCE_READY,
     EVENT_HEARTBEAT,
+    EVENT_NON_SEGREGATION_TRIGGER,
     EVENT_RFID_TAP,
     EVENT_TRACK_UPDATE,
     EVENT_WORKER_TRACK_BOUND,
@@ -38,6 +40,7 @@ from .events import (
     heartbeat_event,
     iso_utc,
     new_event_id,
+    non_segregation_trigger_event,
     reject_property_fields,
     rfid_tap_event,
     track_update_event,
@@ -52,6 +55,7 @@ __all__ = [
     "EVENT_TRACK_UPDATE",
     "EVENT_RFID_TAP",
     "EVENT_WORKER_TRACK_BOUND",
+    "EVENT_NON_SEGREGATION_TRIGGER",
     "EVENT_EVIDENCE_READY",
     "EVENT_HEARTBEAT",
     "PROPERTY_FIELDS",
@@ -62,6 +66,7 @@ __all__ = [
     "track_update_event",
     "rfid_tap_event",
     "worker_track_bound_event",
+    "non_segregation_trigger_event",
     "evidence_ready_event",
     "heartbeat_event",
 ]

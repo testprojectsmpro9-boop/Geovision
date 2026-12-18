@@ -4,9 +4,10 @@ Picker perception and worker identity for WASTRAQ::
 
     camera -> YOLO detects every person
            -> BoT-SORT tracks every person
-           -> RFID tap identifies a collector
-           -> the camera evidence zone identifies which track tapped
-           -> only bound tracks become authorised pickers
+           -> the first RFID tap identifies a collector
+           -> reader zone, then closest valid depth, identifies which track
+           -> that track is locked and followed exclusively
+           -> a later tap from the same collector flags non-segregation
            -> optional RealSense depth gives relative XYZ
            -> phone/laptop browser gives a coarse location
            -> clean worker observations for WASTRAQ to ingest
@@ -29,9 +30,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 import config
-from routes import collectors, integration, legacy, location, rfid, vision
+from routes import (
+    collectors,
+    episodes,
+    evidence,
+    integration,
+    legacy,
+    location,
+    rfid,
+    vision,
+)
 from services import (
     clip_buffer,
+    episode_registry,
     location_service,
     pipeline,
     publisher,
@@ -70,8 +81,10 @@ app.mount(
 
 app.include_router(vision.router)
 app.include_router(rfid.router)
+app.include_router(episodes.router)
 app.include_router(location.router)
 app.include_router(integration.router)
+app.include_router(evidence.router)
 app.include_router(collectors.router)
 app.include_router(legacy.router)
 
@@ -102,8 +115,16 @@ def health():
         "identity": {
             "session_id": worker_registry.session_id,
             "bindings": len(worker_registry.bindings()),
+            "active_picker_tracks": worker_registry.active_track_ids(),
             "zone": rfid_service.zone.to_dict(),
             "zone_configured": rfid_service.zone.is_valid(),
+            "depth_margin_m": rfid_service.depth_margin_m,
+        },
+        "episodes": {
+            # Mirrored from WASTRAQ. GeoVision opens none of its own.
+            "source": "WASTRAQ",
+            "open": len(episode_registry.episodes()),
+            "max_age_s": episode_registry.max_age_s,
         },
         "location": location_service.describe(),
         "wastraq": wastraq_client.describe(),
